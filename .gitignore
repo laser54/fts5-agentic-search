@@ -38,6 +38,8 @@ data/*.db-shm
 data/*.jsonl
 data/*.csv
 data/*.json
+*.xlsx
+*.xls
 *.sqlite
 *.sqlite3
 !data/.gitkeep

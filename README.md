@@ -206,9 +206,14 @@ uv run python -m evals.run --profile support --dataset evals/golden_dataset.json
 ### 4. Подключение собственной базы знаний
 
 Перенос системы на свой домен выполняется без изменения Python-кода:
-1. Подготовьте и загрузите документы в SQLite-файл `data/<my_domain>.db` по схеме из [docs/architecture.md](docs/architecture.md) (таблица `documents` + триггеры `documents_fts` / `documents_trigram`).
-2. Создайте файл правил `skills/<my_domain>/SKILL.md` по образцу [skills/support-qa/SKILL.md](skills/support-qa/SKILL.md) (категории, словарь сленга, пороги и исключения).
-3. Укажите `DEFAULT_PROFILE=<my_domain>` в `.env` (или выберите профиль в списке Web UI / Telegram-бота).
+1. Основной формат загрузки — **один Excel-файл (`.xlsx`)**, где каждая строка первого листа содержит скрипт Q&A (колонки `question` / `answer`, а также опциональные `language`, `category`, `tags`):
+
+```bash
+uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile support --overwrite
+```
+
+2. Создайте или адаптируйте файл правил `skills/<my_domain>/SKILL.md` по образцу [skills/support-qa/SKILL.md](skills/support-qa/SKILL.md) (категории, словарь сленга, пороги и исключения).
+3. Укажите `DEFAULT_PROFILE=<my_domain>` в `.env` (или выберите профиль в списке Web UI / Telegram-бота). Для быстрой демонстрации без своего Excel можно запустить `uv run python scripts/seed_support_db.py --overwrite` — скрипт сгенерирует 500 синтетических регламентов.
 
 > [!TIP]
 > **Деплой через Coolify и внешние менеджеры секретов:** `compose.yml` проектируется так, чтобы не требовать наличия файла `.env` на диске сервера — все переменные могут передаваться напрямую из среды PaaS (Coolify) и менеджера секретов (например, Bitwarden Secrets Manager `bws`). Подробнее о продакшен-контуре — в [docs/architecture.md](docs/architecture.md#7-деплой-и-конфигурация).
@@ -231,7 +236,7 @@ uv run python -m evals.run --profile support --dataset evals/golden_dataset.json
 ## Дорожная карта MVP
 
 - [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблон доменного скилла ([skills/support-qa/SKILL.md](skills/support-qa/SKILL.md)).
-- [ ] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), загрузка ~500 документов и baseline-замер.
+- [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), загрузка ~500 документов и baseline-замер.
 - [ ] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, узел `Route & Rewrite`, цикл поиска до 3 шагов, проверка конфликтов и честный отказ `NOT_FOUND`.
 - [ ] **Дни 7–10 — FastAPI + Web UI + Telegram:** REST/SSE API, двухколоночный Web UI (трассировка, цитаты, «Новый вопрос») и `aiogram`-бот с `tg_sessions` и кнопками управления.
 - [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, вкладка «Eval-табло», подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), Docker Compose на VPS.
