@@ -25,8 +25,8 @@
 ---
 
 > [!IMPORTANT]
-> **Статус проекта — Architecture & Specification Complete / MVP in Progress.**
-> Финальная архитектура, правила разработки и методология оценки согласованы и задокументированы. Реализация кода MVP рассчитана на 2 недели по дорожной карте ниже; команды запуска в разделе «Быстрый старт» описывают целевой интерфейс разрабатываемой системы.
+> **Статус проекта — Core MVP in Progress (Этапы 0–2 готовы).**
+> Реализованы и покрыты тестами слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + `.xlsx`-импортер) и многошаговое ядро **LangGraph** (`SqliteSaver`, `loaded_docs`, `Route & Rewrite`, честный отказ `NOT_FOUND`). Следующий шаг — **Дни 7–10** (FastAPI REST/SSE, статический Web UI и Telegram-бот).
 
 <details>
   <summary>Содержание</summary>
@@ -136,14 +136,26 @@ fts5-agentic-search/
   skills/
     support-qa/SKILL.md         # Доменный профиль 1: скрипты поддержки
     domain2-qa/SKILL.md         # Доменный профиль 2: проверка переноса без правок кода (план)
-  app/                          # Код ядра FastAPI, FTS5, LangGraph и Telegram-бота (план)
-  evals/                        # Golden Dataset (30–50 кейсов) и раннер оценки (план)
-  static/                       # Web UI (index.html + локальные vendor-бандлы) (план)
+  app/
+    config.py                   # Настройки окружения (pydantic-settings, опциональный .env)
+    db.py                       # Подключения sqlite3 (WAL), триггеры FTS5/trigram, tg_sessions
+    search.py                   # Лемматизация pymorphy3, санитизация MATCH, 3 инструмента поиска
+    importer.py                 # Импорт единого .xlsx-файла и перенос legacy qa_pairs SQLite
+    schemas.py                  # Pydantic v2 контракты данных, трассировки и чата
+    graph.py                    # Ядро LangGraph StateGraph, SqliteSaver, loaded_docs, SKILL.md
+    api.py                      # FastAPI: REST + SSE-стриминг (план — Дни 7–10)
+    bot.py                      # Telegram-бот aiogram 3.x (план — Дни 7–10)
+  scripts/
+    seed_support_db.py          # Загрузчик .xlsx / .jsonl / legacy DB / демо-генератор 500 док.
+    baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
+  tests/                        # Модульные тесты БД, поиска, импортера и графа LangGraph
+  evals/                        # Golden Dataset (30–50 кейсов) и раннер оценки (план — Дни 11–14)
+  static/                       # Web UI (index.html + локальные vendor-бандлы) (план — Дни 7–10)
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
-  Dockerfile                    # (план)
-  compose.yml                   # (план)
-  pyproject.toml                # (план)
+  pyproject.toml                # Зависимости, настройки ruff и pytest
+  Dockerfile                    # (план — Дни 11–14)
+  compose.yml                   # (план — Дни 11–14)
 ```
 
 ---
@@ -236,10 +248,10 @@ uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile 
 ## Дорожная карта MVP
 
 - [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблон доменного скилла ([skills/support-qa/SKILL.md](skills/support-qa/SKILL.md)).
-- [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), загрузка ~500 документов и baseline-замер.
-- [ ] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, узел `Route & Rewrite`, цикл поиска до 3 шагов, проверка конфликтов и честный отказ `NOT_FOUND`.
+- [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), импортёр единого `.xlsx` и baseline-замер (`80.0%` Recall@3, `p50 = 4.97 ms`).
+- [x] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, узел `Route & Rewrite`, цикл поиска до 3 шагов, проверка конфликтов и честный отказ `NOT_FOUND`.
 - [ ] **Дни 7–10 — FastAPI + Web UI + Telegram:** REST/SSE API, двухколоночный Web UI (трассировка, цитаты, «Новый вопрос») и `aiogram`-бот с `tg_sessions` и кнопками управления.
-- [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, вкладка «Eval-табло», подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), Docker Compose на VPS.
+- [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, вкладка «Eval-табло», подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), деплой в Docker Compose через **Coolify + Hermes + `bws`**.
 
 **Перспективы post-MVP:**
 - Гибридный поиск `FTS5 + sqlite-vec` в том же SQLite-файле (при подтверждённой необходимости по результатам Golden Eval).

@@ -1,6 +1,6 @@
 """Pydantic v2 contracts shared across db, search, graph, API, and evals."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -82,3 +82,90 @@ class ImportReport(BaseModel):
     updated: int
     skipped_empty: int
     errors: list[str] = Field(default_factory=list)
+
+
+class TokenUsage(BaseModel):
+    """Accumulated LLM token counters for a single user turn."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class TraceEvent(BaseModel):
+    """Structured execution trace item emitted during graph run and SSE streaming."""
+
+    event: Literal["step", "search", "read_docs", "done", "error"]
+    node: str
+    detail: str
+    step: int = 0
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class RouteDecision(BaseModel):
+    """LLM routing decision: answer from loaded_docs cache or formulate search queries."""
+
+    can_answer_from_cache: bool = False
+    standalone_query: str = ""
+    planned_queries: list[str] = Field(default_factory=list)
+    target_category: str | None = None
+    use_catalog: bool = False
+    reason: str = ""
+
+
+class CandidateDecision(BaseModel):
+    """LLM selection of candidate doc_ids to read or next search step."""
+
+    action: Literal["read_docs", "refine_search", "not_found"]
+    selected_doc_ids: list[int] = Field(default_factory=list)
+    next_queries: list[str] = Field(default_factory=list)
+    use_catalog: bool = False
+    target_category: str | None = None
+    reason: str = ""
+
+
+class VerifyDecision(BaseModel):
+    """LLM verification of numeric thresholds, negations, and conflicts in loaded_docs."""
+
+    sufficient: bool
+    status: Literal["ANSWER", "NOT_FOUND"] = "ANSWER"
+    citations: list[int] = Field(default_factory=list)
+    conflict_note: str | None = None
+    next_queries: list[str] = Field(default_factory=list)
+    use_catalog: bool = False
+    target_category: str | None = None
+    reason: str = ""
+
+
+class AnswerPayload(BaseModel):
+    """Grounded answer produced strictly from loaded_docs."""
+
+    answer: str
+    citations: list[int] = Field(default_factory=list)
+    conflict_note: str | None = None
+
+
+class ChatRequest(BaseModel):
+    """Incoming chat turn contract shared by Web UI, Telegram bot, and evals."""
+
+    message: str = Field(min_length=1)
+    thread_id: str | None = None
+    profile: str | None = None
+
+
+class ChatResponse(BaseModel):
+    """Final structured result of running the LangGraph agent on a user turn."""
+
+    thread_id: str
+    profile: str
+    status: Literal["ANSWER", "NOT_FOUND"]
+    answer: str
+    citations: list[int] = Field(default_factory=list)
+    conflict_note: str | None = None
+    tried_queries: list[str] = Field(default_factory=list)
+    loaded_doc_ids: list[int] = Field(default_factory=list)
+    from_cache: bool = False
+    step_count: int = 0
+    latency_ms: float = 0.0
+    usage: TokenUsage = Field(default_factory=TokenUsage)
+    trace: list[TraceEvent] = Field(default_factory=list)

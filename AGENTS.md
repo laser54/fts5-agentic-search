@@ -58,12 +58,18 @@ fts5-agentic-search/
   .env.example                  # Шаблон переменных окружения
   app/
     __init__.py
+    config.py                   # Settings (pydantic-settings, опциональный .env)
     db.py                       # Подключения sqlite3 (WAL, busy_timeout), DDL, триггеры, tg_sessions
     search.py                   # Лемматизация pymorphy3, санитизация MATCH, 3 инструмента поиска
-    schemas.py                  # Pydantic v2 модели: API, SSE-события, документы, Eval
+    importer.py                 # Импорт единого .xlsx-файла и legacy SQLite qa_pairs
+    schemas.py                  # Pydantic v2 модели: API, SSE-события, документы, чат, Eval
     graph.py                    # LangGraph StateGraph, SqliteSaver, узлы маршрутизации и верификации
-    api.py                      # FastAPI: REST + SSE-стриминг трассировки, раздача static/
-    bot.py                      # aiogram 3.x: allowlist, статусные сообщения, смена базы и треда
+    api.py                      # FastAPI: REST + SSE-стриминг трассировки, раздача static/ (план)
+    bot.py                      # aiogram 3.x: allowlist, статусные сообщения, смена базы и треда (план)
+  scripts/
+    seed_support_db.py          # Загрузка .xlsx / .jsonl / legacy DB или 500 демо-документов
+    baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
+  tests/                        # Модульные тесты pytest (БД, поиск, импортер, LangGraph)
   skills/
     support-qa/SKILL.md         # Скилл для базового профиля (скрипты поддержки)
     domain2-qa/SKILL.md         # Скилл для второго профиля (проверка переносимости)
@@ -107,10 +113,10 @@ fts5-agentic-search/
 
 ## 5. План поэтапной разработки MVP (2 недели)
 
-1. **Дни 1–3 — Слой SQLite FTS5:** `app/db.py`, `app/search.py`, загрузка ~500 документов первого профиля, замер baseline-поиска (`Raw FTS5`).
-2. **Дни 4–6 — Ядро LangGraph + Skill:** `app/schemas.py`, `app/graph.py`, `SqliteSaver`, `loaded_docs`, `Route & Rewrite`, цикл до 3 шагов, проверка условий/конфликтов, `NOT_FOUND`, заполнение `skills/support-qa/SKILL.md`.
-3. **Дни 7–10 — FastAPI, Web UI и Telegram-бот:** `app/api.py` (REST + SSE), `static/index.html` (чат + Search Trace + кнопка «Новый вопрос»), `app/bot.py` (`aiogram 3.x`, `allowlist`, `tg_sessions`).
-4. **Дни 11–14 — Golden Eval, 2-й домен и деплой:** `evals/golden_dataset.json` (30–50 кейсов), `evals/run.py`, вкладка «Eval-табло» в Web UI, подключение 2-й базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и выкладка на VPS.
+1. **[Готово] Дни 1–3 — Слой SQLite FTS5:** `app/config.py`, `app/db.py`, `app/search.py`, `app/importer.py`, `scripts/seed_support_db.py`, замер baseline-поиска (`Raw FTS5`: `80.0%` Recall@3).
+2. **[Готово] Дни 4–6 — Ядро LangGraph + Skill:** `app/schemas.py`, `app/graph.py`, `SqliteSaver`, `loaded_docs`, `Route & Rewrite`, цикл до 3 шагов, проверка условий/конфликтов, `NOT_FOUND`, обновление `skills/support-qa/SKILL.md`.
+3. **[Далее] Дни 7–10 — FastAPI, Web UI и Telegram-бот:** `app/api.py` (REST + SSE), `static/index.html` (чат + Search Trace + кнопка «Новый вопрос»), `app/bot.py` (`aiogram 3.x`, `allowlist`, `tg_sessions`).
+4. **[План] Дни 11–14 — Golden Eval, 2-й домен и деплой:** `evals/golden_dataset.json` (30–50 кейсов), `evals/run.py`, вкладка «Eval-табло» в Web UI, подключение 2-й базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и деплой через Coolify + Hermes + `bws`.
 
 ---
 

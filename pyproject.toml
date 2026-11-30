@@ -9,6 +9,9 @@ description = "Zero-Infra Agentic Knowledge Base on SQLite FTS5, LangGraph, and 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "langgraph>=0.4",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "openai>=1.60",
     "openpyxl>=3.1",
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
