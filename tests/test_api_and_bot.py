@@ -1,0 +1,250 @@
+"""Tests for FastAPI REST/SSE endpoints, static Web UI serving, and Telegram bot helpers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TypeVar
+
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+from app.api import create_app
+from app.bot import format_final_message, format_status_text, parse_allowlist
+from app.config import Settings
+from app.db import get_connection, init_knowledge_db, insert_documents_bulk
+from app.graph import AgentRunner
+from app.schemas import (
+    AnswerPayload,
+    CandidateDecision,
+    ChatResponse,
+    DocumentInput,
+    RouteDecision,
+    TokenUsage,
+    VerifyDecision,
+)
+from app.search import lemmatize_text
+
+TModel = TypeVar("TModel", bound=BaseModel)
+
+
+class FakeLLMClient:
+    """Minimal scripted LLM client for API and SSE integration tests."""
+
+    def complete_json(
+        self,
+        _system_prompt: str,
+        user_prompt: str,
+        schema: type[TModel],
+    ) -> tuple[TModel, TokenUsage]:
+        if schema is RouteDecision:
+            has_cache = "loaded_docs" in user_prompt and "[#1]" in user_prompt
+            result: BaseModel = RouteDecision(
+                can_answer_from_cache=has_cache,
+                standalone_query="Срок возврата товара",
+                planned_queries=["возврат товара"],
+            )
+        elif schema is CandidateDecision:
+            result = CandidateDecision(action="read_docs", selected_doc_ids=[1])
+        elif schema is VerifyDecision:
+            result = VerifyDecision(sufficient=True, status="ANSWER", citations=[1])
+        else:
+            result = AnswerPayload(
+                answer="Возврат товара возможен в течение 14 дней [#1].",
+                citations=[1],
+            )
+        return result, TokenUsage(prompt_tokens=12, completion_tokens=8, total_tokens=20)  # type: ignore[return-value]
+
+
+def _prepare_api_test_env(tmp_path: Path, access_code: str = "") -> tuple[Settings, Path]:
+    data_dir = tmp_path / "data"
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "support-qa").mkdir(parents=True, exist_ok=True)
+    (skills_dir / "support-qa" / "SKILL.md").write_text(
+        "# Support QA\nПравила поиска.\n",
+        encoding="utf-8",
+    )
+
+    db_path = data_dir / "support.db"
+    init_knowledge_db(db_path)
+    with get_connection(db_path) as conn:
+        insert_documents_bulk(
+            conn,
+            [
+                DocumentInput(
+                    title="Возврат товара надлежащего качества",
+                    tags="возврат, 14 дней",
+                    body="Товар можно вернуть в течение 14 дней с момента получения.",
+                    category="returns_refunds",
+                )
+            ],
+            lemmatize_text,
+        )
+
+    settings = Settings(
+        _env_file=None,
+        data_dir=data_dir,
+        skills_dir=skills_dir,
+        default_profile="support",
+        web_access_code=access_code,
+    )
+    evals_path = tmp_path / "evals" / "results" / "latest.json"
+    return settings, evals_path
+
+
+def test_api_rest_sse_documents_and_sessions(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+
+    try:
+        with TestClient(app) as client:
+            health = client.get("/health")
+            assert health.status_code == 200
+            assert health.json()["profiles"] == ["support"]
+            assert health.json()["auth_required"] is False
+
+            index_res = client.get("/")
+            assert index_res.status_code == 200
+            assert "agenticSearchApp" in index_res.text
+
+            profiles = client.get("/api/profiles")
+            assert profiles.status_code == 200
+            assert profiles.json()[0]["id"] == "support"
+            assert profiles.json()[0]["title"] == "Support QA"
+            assert profiles.json()[0]["doc_count"] == 1
+
+            doc = client.get("/api/documents/support/1")
+            assert doc.status_code == 200
+            assert doc.json()["id"] == 1
+
+            missing_doc = client.get("/api/documents/support/999")
+            assert missing_doc.status_code == 404
+
+            chat = client.post(
+                "/api/chat",
+                json={
+                    "message": "Как вернуть товар?",
+                    "thread_id": "t-api-1",
+                    "profile": "support",
+                },
+            )
+            assert chat.status_code == 200
+            assert chat.json()["status"] == "ANSWER"
+            assert chat.json()["citations"] == [1]
+
+            missing_prof = client.post(
+                "/api/chat",
+                json={"message": "Тест", "profile": "unknown"},
+            )
+            assert missing_prof.status_code == 404
+
+            with client.stream(
+                "POST",
+                "/api/chat/stream",
+                json={"message": "А без чека?", "thread_id": "t-api-1", "profile": "support"},
+            ) as stream_res:
+                assert stream_res.status_code == 200
+                raw_sse = "".join(stream_res.iter_text())
+            assert "event: step" in raw_sse
+            assert "event: done" in raw_sse
+            assert '"from_cache": true' in raw_sse
+
+            eval_missing = client.get("/api/evals/latest")
+            assert eval_missing.status_code == 200
+            assert eval_missing.json()["available"] is False
+
+            evals_path.parent.mkdir(parents=True, exist_ok=True)
+            evals_path.write_text(
+                json.dumps({"agentic": {"recall_at_3": 0.95}}),
+                encoding="utf-8",
+            )
+            eval_ready = client.get("/api/evals/latest")
+            assert eval_ready.status_code == 200
+            assert eval_ready.json()["available"] is True
+            assert eval_ready.json()["agentic"]["recall_at_3"] == 0.95
+
+            assert client.get("/api/tg/session/42").status_code == 404
+            saved = client.put(
+                "/api/tg/session/42",
+                json={"active_thread_id": "tg-thread-1", "profile": "support"},
+            )
+            assert saved.status_code == 200
+            assert saved.json()["active_thread_id"] == "tg-thread-1"
+            assert client.get("/api/tg/session/42").json()["profile"] == "support"
+    finally:
+        runner.close()
+
+
+def test_api_web_access_code_protection(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path, access_code="secret-42")
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+
+    try:
+        with TestClient(app) as client:
+            assert client.get("/api/profiles").status_code == 200
+            denied = client.post("/api/chat", json={"message": "Возврат"})
+            assert denied.status_code == 401
+
+            allowed = client.post(
+                "/api/chat",
+                headers={"X-Access-Code": "secret-42"},
+                json={"message": "Возврат"},
+            )
+            assert allowed.status_code == 200
+    finally:
+        runner.close()
+
+
+def test_bot_helpers_allowlist_and_formatting() -> None:
+    assert parse_allowlist("") == set()
+    assert parse_allowlist(" 111, 222; bad 333 ") == {111, 222, 333}
+
+    search_status = format_status_text(
+        "search",
+        {"step": 1, "data": {"queries": ["возврат", "14 дней"]}},
+    )
+    assert "Шаг 1/3" in search_status
+    assert "возврат" in search_status
+
+    read_status = format_status_text("read_docs", {"step": 1, "data": {"doc_ids": [1, 2]}})
+    assert "#1, #2" in read_status
+
+    answer_msg = format_final_message(
+        ChatResponse(
+            thread_id="t1",
+            profile="support",
+            status="ANSWER",
+            answer="Возврат за 14 дней [#1].",
+            citations=[1],
+            conflict_note="Для юрлиц правило не действует [#2].",
+            step_count=1,
+            latency_ms=420.0,
+        )
+    )
+    assert "Обнаружено расхождение" in answer_msg
+    assert "Источники: #1" in answer_msg
+
+    nf_msg = format_final_message(
+        ChatResponse(
+            thread_id="t2",
+            profile="support",
+            status="NOT_FOUND",
+            answer="Не найдено.",
+            tried_queries=["дроны"],
+            step_count=3,
+        )
+    )
+    assert "NOT_FOUND" not in nf_msg or "Проверенные запросы" in nf_msg
+    assert "дроны" in nf_msg

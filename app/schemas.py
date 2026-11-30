@@ -169,3 +169,20 @@ class ChatResponse(BaseModel):
     latency_ms: float = 0.0
     usage: TokenUsage = Field(default_factory=TokenUsage)
     trace: list[TraceEvent] = Field(default_factory=list)
+
+
+class ProfileInfo(BaseModel):
+    """Metadata describing an available SQLite KB profile and its SKILL.md."""
+
+    id: str
+    title: str
+    doc_count: int
+    has_skill: bool
+    categories: list[str] = Field(default_factory=list)
+
+
+class TgSessionUpdate(BaseModel):
+    """Payload for creating or updating a Telegram user's active thread and profile."""
+
+    active_thread_id: str = Field(min_length=1)
+    profile: str = Field(min_length=1)

@@ -25,8 +25,8 @@
 ---
 
 > [!IMPORTANT]
-> **Статус проекта — Core MVP in Progress (Этапы 0–2 готовы).**
-> Реализованы и покрыты тестами слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + `.xlsx`-импортер) и многошаговое ядро **LangGraph** (`SqliteSaver`, `loaded_docs`, `Route & Rewrite`, честный отказ `NOT_FOUND`). Следующий шаг — **Дни 7–10** (FastAPI REST/SSE, статический Web UI и Telegram-бот).
+> **Статус проекта — MVP Interface Ready (Этапы 0–3 готовы).**
+> Реализованы и протестированы слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + `.xlsx`-импортер), многошаговое ядро **LangGraph** (`SqliteSaver`, `loaded_docs`), единый **FastAPI** (REST + SSE), статический **Web UI** в стиле AgenticUI и тонкий **Telegram-бот** на `aiogram 3.x`. Финальный шаг — **Дни 11–14** (Golden Eval, 2-й домен и Docker Compose деплой).
 
 <details>
   <summary>Содержание</summary>
@@ -143,14 +143,17 @@ fts5-agentic-search/
     importer.py                 # Импорт единого .xlsx-файла и перенос legacy qa_pairs SQLite
     schemas.py                  # Pydantic v2 контракты данных, трассировки и чата
     graph.py                    # Ядро LangGraph StateGraph, SqliteSaver, loaded_docs, SKILL.md
-    api.py                      # FastAPI: REST + SSE-стриминг (план — Дни 7–10)
-    bot.py                      # Telegram-бот aiogram 3.x (план — Дни 7–10)
+    api.py                      # FastAPI: REST + SSE-стриминг трассировки + tg_sessions
+    bot.py                      # Telegram-бот aiogram 3.x (allowlist, статусы, смена базы)
   scripts/
     seed_support_db.py          # Загрузчик .xlsx / .jsonl / legacy DB / демо-генератор 500 док.
     baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
-  tests/                        # Модульные тесты БД, поиска, импортера и графа LangGraph
+  tests/                        # Модульные тесты БД, поиска, импортера, графа, API и бота
   evals/                        # Golden Dataset (30–50 кейсов) и раннер оценки (план — Дни 11–14)
-  static/                       # Web UI (index.html + локальные vendor-бандлы) (план — Дни 7–10)
+  static/
+    index.html                  # Web UI в стиле AgenticUI (чат + Search Trace + Eval-табло)
+    styles.css                  # Стилизация тем, citation pills и нативного <dialog>
+    vendor/                     # Локальные бандлы Alpine.js и Tailwind CSS (без CDN)
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
   pyproject.toml                # Зависимости, настройки ruff и pytest
@@ -250,8 +253,8 @@ uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile 
 - [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблон доменного скилла ([skills/support-qa/SKILL.md](skills/support-qa/SKILL.md)).
 - [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), импортёр единого `.xlsx` и baseline-замер (`80.0%` Recall@3, `p50 = 4.97 ms`).
 - [x] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, узел `Route & Rewrite`, цикл поиска до 3 шагов, проверка конфликтов и честный отказ `NOT_FOUND`.
-- [ ] **Дни 7–10 — FastAPI + Web UI + Telegram:** REST/SSE API, двухколоночный Web UI (трассировка, цитаты, «Новый вопрос») и `aiogram`-бот с `tg_sessions` и кнопками управления.
-- [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, вкладка «Eval-табло», подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), деплой в Docker Compose через **Coolify + Hermes + `bws`**.
+- [x] **Дни 7–10 — FastAPI + Web UI + Telegram:** REST/SSE API (`app/api.py`), статический Web UI в стиле AgenticUI (`static/index.html`, живой Search Trace, инспектор документов, вкладка «Eval-табло») и тонкий `aiogram`-бот (`app/bot.py`).
+- [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и деплой через **Coolify + Hermes + `bws`**.
 
 **Перспективы post-MVP:**
 - Гибридный поиск `FTS5 + sqlite-vec` в том же SQLite-файле (при подтверждённой необходимости по результатам Golden Eval).
