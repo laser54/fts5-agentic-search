@@ -1,0 +1,136 @@
+# AGENTS.md
+
+Руководство и жёсткие архитектурные правила для разработчиков и ИИ-агентов в репозитории `fts5-agentic-search`.
+
+## 1. Обзор проекта
+
+`fts5-agentic-search` (**Zero-Infra Agentic Knowledge Base**) — система многошагового и диалогового (multi-turn) поиска по базе знаний объёмом 500–10 000 документов.
+
+Система заменяет классическую связку `Pinecone + embeddings + reranker` на локальный движок **SQLite FTS5** (`pymorphy3` + `trigram` + настраиваемые веса BM25) под оркестрацией **LangGraph** (`StateGraph`, `SqliteSaver`) и сменных доменных профилей **Agent Skills** (`SKILL.md`). Единое ядро на **FastAPI** обслуживает два тонких клиента: статический **Web UI** и приватный **Telegram-бот** на `aiogram 3.x`.
+
+Подробные спецификации:
+- [docs/architecture.md](docs/architecture.md) — SQL-схема, инструменты поиска, граф LangGraph, HTTP/SSE API, инфраструктура.
+- [docs/evals.md](docs/evals.md) — методология Golden Eval, формат `golden_dataset.json`, метрики и критерий подключения `sqlite-vec`.
+- [skills/support-qa/SKILL.md](skills/support-qa/SKILL.md) — эталонный шаблон доменного скилла.
+
+---
+
+## 2. Жёсткие архитектурные инварианты
+
+Нарушать перечисленные ограничения при разработке MVP запрещено:
+
+1. **Zero-Infra подход (без тяжёлых внешних сервисов):**
+   - Запрещены внешние векторные БД (`Pinecone`, `Qdrant`, `Milvus`, `Chroma`, `Weaviate`).
+   - Запрещены брокеры и внешние кэши (`Redis`, `Celery`, `RabbitMQ`).
+   - Запрещены Node.js/SPA-фреймворки и сборщики (`React`, `Next.js`, `Vite`, `Webpack`). Web UI — это статический `static/index.html` на локальных `Alpine.js` + `Tailwind` из `static/vendor/`.
+   - Единственное допустимое расширение векторного поиска (строго post-MVP и только если Golden Eval покажет просадку на перефразированиях) — `sqlite-vec` внутри того же файла SQLite.
+2. **Строгий запрет галлюцинаций и генерации доменного контента:**
+   - LLM отвечает **исключительно** на основании полных текстов документов, полученных через `get_documents` или сохранённых в `loaded_docs` текущего треда, с обязательным указанием ссылок `[#doc_id]`.
+   - Если ответа в базе нет или данных недостаточно после исчерпания бюджета поиска, система обязана вернуть структурированный честный отказ `NOT_FOUND` (со списком проверенных запросов `tried_queries`).
+   - HITL-генерация новых скриптов/регламентов поверх базы знаний в MVP запрещена.
+3. **Единое ядро в сервисе `api`:**
+   - Вся логика поиска, загрузки `SKILL.md`, работы с SQLite БЗ и исполнения графа `LangGraph` живёт только в FastAPI-сервисе (`app/`).
+   - Telegram-бот (`app/bot.py`) — тонкий клиент, общающийся с `api` по HTTP/SSE (`http://api:8000`). Дублирование поисковых запросов или графа в коде бота запрещено.
+4. **Жёсткий бюджет поиска (максимум 3 шага):**
+   - На один пользовательский запрос граф может выполнить не более `3` итераций поиска, чтобы гарантировать предсказуемую латентность и защиту от зацикливания/перерасхода токенов.
+   - Все выполненные запросы фиксируются в `tried_queries`, повторные идентичные запросы блокируются.
+5. **Переносимость домена через `SKILL.md`:**
+   - Доменные инструкции, словарь сленга/синонимов, список категорий и правила проверки числовых порогов описываются в `skills/<profile>/SKILL.md` и не зашиваются в Python-код. Переключение базы знаний (`<profile>.db` + `skills/<profile>/SKILL.md`) должно работать без правки кода.
+6. **Гигиена публичного репозитория и конфигурация окружения:**
+   - Репозиторий планируется к публикации на GitHub: категорически запрещено коммитить и хардкодить реальные API-ключи, токены, внутренние IP/домены, идентификаторы секретов `bws` и приватные выгрузки баз знаний.
+   - Настройки приложения читаются из переменных окружения (`os.environ` / `pydantic-settings`). Файл `.env` является **опциональным** источником только для локального self-host запуска по шаблону [.env.example](.env.example).
+   - В `compose.yml` запрещено требовать обязательного наличия файла `.env` на диске (использовать проброс `environment:` со значениями `${VAR:-default}` или `env_file` с `required: false`), чтобы один и тот же `compose.yml` работал и у пользователей из GitHub, и в нашем продакшен-контуре (**Coolify + Hermes + Bitwarden Secrets Manager `bws`**) без ручного `.env` на сервере.
+   - Любая новая переменная окружения в коде должна синхронно добавляться в [.env.example](.env.example) и в таблицу переменных в [README.md](README.md).
+   - Отсутствие `TELEGRAM_BOT_TOKEN` не должно ломать старт и работу сервиса `api` (Web UI должен работать автономно).
+
+---
+
+## 3. Целевая карта файлов и ответственность модулей
+
+```text
+fts5-agentic-search/
+  AGENTS.md                     # Правила и инварианты репозитория (этот файл)
+  README.md                     # Портфельная витрина и навигация
+  LICENSE                       # Лицензия MIT
+  pyproject.toml                # Зависимости, ruff / pytest настройки
+  Dockerfile                    # Образ для сервисов api и bot
+  compose.yml                   # Docker Compose: api + bot, тома ./data и ./skills
+  .env.example                  # Шаблон переменных окружения
+  app/
+    __init__.py
+    db.py                       # Подключения sqlite3 (WAL, busy_timeout), DDL, триггеры, tg_sessions
+    search.py                   # Лемматизация pymorphy3, санитизация MATCH, 3 инструмента поиска
+    schemas.py                  # Pydantic v2 модели: API, SSE-события, документы, Eval
+    graph.py                    # LangGraph StateGraph, SqliteSaver, узлы маршрутизации и верификации
+    api.py                      # FastAPI: REST + SSE-стриминг трассировки, раздача static/
+    bot.py                      # aiogram 3.x: allowlist, статусные сообщения, смена базы и треда
+  skills/
+    support-qa/SKILL.md         # Скилл для базового профиля (скрипты поддержки)
+    domain2-qa/SKILL.md         # Скилл для второго профиля (проверка переносимости)
+  evals/
+    golden_dataset.json         # Набор из 30–50 сложных тестовых сценариев
+    run.py                      # Прогон Baseline vs Agentic Search и сохранение отчёта
+  static/
+    index.html                  # Двухколоночный Web UI (чат + Search Trace + вкладка Eval-табло)
+    vendor/                     # Локальные бандлы Alpine.js и Tailwind CSS (без CDN)
+  data/                         # Базы SQLite (*.db), не отслеживаются в Git
+  docs/
+    architecture.md             # Подробная архитектурная спецификация
+    evals.md                    # Спецификация Golden Eval
+```
+
+### Границы ответственности модулей
+- `app/db.py`: управляет двумя типами SQLite-файлов — `data/<profile>.db` (таблицы `documents`, `documents_fts`, `documents_trigram`, триггеры синхронизации) и `data/checkpoints.db` (таблицы `SqliteSaver` и `tg_sessions`). Включает `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`.
+- `app/search.py`: инкапсулирует токенизацию и лемматизацию (`pymorphy3`), санитизацию поисковых строк и три инструмента (`search_fts5`, `list_catalog`, `get_documents`). Никакого LLM-кода внутри `search.py` быть не должно.
+- `app/schemas.py`: единый источник истины для контрактов обмена между `graph.py`, `api.py`, `bot.py` и `evals/run.py` (`Pydantic v2`).
+- `app/graph.py`: определяет `AgentState` и компилирует `StateGraph` с `SqliteSaver`. Читает `skills/<profile>/SKILL.md` в узле `load_skill`, кэширует открытые тексты в `loaded_docs`, контролирует лимит шагов и формирует структурированный результат (`ANSWER` / `NOT_FOUND`).
+- `app/api.py`: маршруты FastAPI (`GET /api/profiles`, `POST /api/chat`, `POST /api/chat/stream`, `GET /api/documents/{profile}/{doc_id}`, `GET /api/evals/latest`, `GET /health`), CORS/auth при необходимости, раздача `static/`.
+- `app/bot.py`: long polling на `aiogram 3.x`, проверка `telegram_user_id` по `allowlist`, хранение `active_thread_id` и `profile` через API/SQLite (`tg_sessions`), редактирование одного статусного сообщения по SSE-событиям (`🔍 Ищу...` -> `📄 Читаю #142...`), кнопки `🔄 Новый вопрос` (`/new`) и `📚 Сменить базу`.
+
+---
+
+## 4. Стандарты кодирования и безопасности FTS5
+
+### Общие правила Python
+- Целевая версия: **Python 3.12+**.
+- Строгая типизация (аннотации типов на всех функциях и методах), модели данных — на **Pydantic v2**.
+- Для форматирования и линтинга использовать `ruff`; для тестирования — `pytest`.
+- Документация и комментарии пишутся по существу: поясняйте *почему* (ограничения, инварианты, крайние случаи), а не пересказывайте код.
+
+### Безопасность и корректность SQLite FTS5
+- **Санитизация пользовательских запросов обязательна:** любая строка до попадания в `... MATCH ?` должна очищаться от синтаксических операторов FTS5 (`"`, `*`, `:`, `^`, `(`, `)`, `-`, `+`, `{`, `}`) и зарезервированных ключевых слов (`AND`, `OR`, `NOT`, `NEAR`). Это исключает `sqlite3.OperationalError: fts5: syntax error` и инъекции выражений.
+- **Единая лемматизация при записи и поиске:** поля `title_lemma`, `tags_lemma`, `body_lemma` в таблице `documents` заполняются на стороне Python через `pymorphy3` при импорте/обновлении записи; поисковые токены прогоняются через ту же функцию нормализации. SQL-триггеры синхронизируют предвычисленные леммы в `documents_fts` без зависимости от Python UDF.
+- **Запасной путь для опечаток:** при нулевом или слишком слабом результате `documents_fts` инструмент `search_fts5` выполняет fallback-поиск по виртуальной таблице `documents_trigram` (`tokenize='trigram'`).
+- **Атомарное управление контекстом:** в `search_fts5` возвращать только `id`, `title`, `category` и короткий `snippet`. Полный текст (`body`) отдаётся исключительно через `get_documents(doc_ids)` для 1–3 отобранных документов.
+
+---
+
+## 5. План поэтапной разработки MVP (2 недели)
+
+1. **Дни 1–3 — Слой SQLite FTS5:** `app/db.py`, `app/search.py`, загрузка ~500 документов первого профиля, замер baseline-поиска (`Raw FTS5`).
+2. **Дни 4–6 — Ядро LangGraph + Skill:** `app/schemas.py`, `app/graph.py`, `SqliteSaver`, `loaded_docs`, `Route & Rewrite`, цикл до 3 шагов, проверка условий/конфликтов, `NOT_FOUND`, заполнение `skills/support-qa/SKILL.md`.
+3. **Дни 7–10 — FastAPI, Web UI и Telegram-бот:** `app/api.py` (REST + SSE), `static/index.html` (чат + Search Trace + кнопка «Новый вопрос»), `app/bot.py` (`aiogram 3.x`, `allowlist`, `tg_sessions`).
+4. **Дни 11–14 — Golden Eval, 2-й домен и деплой:** `evals/golden_dataset.json` (30–50 кейсов), `evals/run.py`, вкладка «Eval-табло» в Web UI, подключение 2-й базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и выкладка на VPS.
+
+---
+
+## 6. Целевые команды (после сборки кода MVP)
+
+```bash
+# Установка зависимостей и локальный запуск API
+uv sync
+uv run uvicorn app.api:app --reload --port 8000
+
+# Запуск Telegram-бота (отдельный процесс)
+uv run python -m app.bot
+
+# Прогон Golden Eval
+uv run python -m evals.run --profile support --dataset evals/golden_dataset.json
+
+# Линтер и тесты
+uv run ruff check .
+uv run pytest
+
+# Запуск полного стека через Docker Compose
+docker compose up --build -d
+```

@@ -1,0 +1,52 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Testing, linting & typechecking caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Packaging / build
+dist/
+build/
+*.egg-info/
+
+# Environment variables, secrets & deploy artifacts
+.env
+.env.*
+!.env.example
+.bws
+.bws.*
+*.secret
+secrets/
+.coolify/
+
+# SQLite databases, WAL files & raw private data exports
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.jsonl
+data/*.csv
+data/*.json
+*.sqlite
+*.sqlite3
+!data/.gitkeep
+
+# Eval run artifacts (keep golden_dataset.json tracked)
+evals/results/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
