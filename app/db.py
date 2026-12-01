@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from app.schemas import DocumentInput, TgSession
+from app.schemas import DocumentInput, SourceFileInfo, TgSession
 
 KNOWLEDGE_DDL = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -13,17 +13,30 @@ CREATE TABLE IF NOT EXISTS documents (
     tags TEXT NOT NULL DEFAULT '',
     body TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'general',
+    source_file TEXT NOT NULL DEFAULT '',
     title_lemma TEXT NOT NULL DEFAULT '',
     tags_lemma TEXT NOT NULL DEFAULT '',
+    category_lemma TEXT NOT NULL DEFAULT '',
     body_lemma TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_documents_category ON documents(category);
+CREATE INDEX IF NOT EXISTS idx_documents_source_file ON documents(source_file);
+
+CREATE TABLE IF NOT EXISTS document_categories (
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    PRIMARY KEY (document_id, category)
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_categories_category
+    ON document_categories(category, document_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
     title_lemma,
     tags_lemma,
+    category_lemma,
     body_lemma,
     content='documents',
     content_rowid='id',
@@ -33,6 +46,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
 CREATE VIRTUAL TABLE IF NOT EXISTS documents_trigram USING fts5(
     title,
     tags,
+    category,
     body,
     content='documents',
     content_rowid='id',
@@ -40,31 +54,39 @@ CREATE VIRTUAL TABLE IF NOT EXISTS documents_trigram USING fts5(
 );
 
 CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
-    INSERT INTO documents_fts(rowid, title_lemma, tags_lemma, body_lemma)
-    VALUES (new.id, new.title_lemma, new.tags_lemma, new.body_lemma);
+    INSERT INTO documents_fts(rowid, title_lemma, tags_lemma, category_lemma, body_lemma)
+    VALUES (new.id, new.title_lemma, new.tags_lemma, new.category_lemma, new.body_lemma);
 
-    INSERT INTO documents_trigram(rowid, title, tags, body)
-    VALUES (new.id, new.title, new.tags, new.body);
+    INSERT INTO documents_trigram(rowid, title, tags, category, body)
+    VALUES (new.id, new.title, new.tags, new.category, new.body);
 END;
 
 CREATE TRIGGER IF NOT EXISTS documents_ad AFTER DELETE ON documents BEGIN
-    INSERT INTO documents_fts(documents_fts, rowid, title_lemma, tags_lemma, body_lemma)
-    VALUES ('delete', old.id, old.title_lemma, old.tags_lemma, old.body_lemma);
+    INSERT INTO documents_fts(
+        documents_fts, rowid, title_lemma, tags_lemma, category_lemma, body_lemma
+    )
+    VALUES (
+        'delete', old.id, old.title_lemma, old.tags_lemma, old.category_lemma, old.body_lemma
+    );
 
-    INSERT INTO documents_trigram(documents_trigram, rowid, title, tags, body)
-    VALUES ('delete', old.id, old.title, old.tags, old.body);
+    INSERT INTO documents_trigram(documents_trigram, rowid, title, tags, category, body)
+    VALUES ('delete', old.id, old.title, old.tags, old.category, old.body);
 END;
 
 CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE ON documents BEGIN
-    INSERT INTO documents_fts(documents_fts, rowid, title_lemma, tags_lemma, body_lemma)
-    VALUES ('delete', old.id, old.title_lemma, old.tags_lemma, old.body_lemma);
-    INSERT INTO documents_fts(rowid, title_lemma, tags_lemma, body_lemma)
-    VALUES (new.id, new.title_lemma, new.tags_lemma, new.body_lemma);
+    INSERT INTO documents_fts(
+        documents_fts, rowid, title_lemma, tags_lemma, category_lemma, body_lemma
+    )
+    VALUES (
+        'delete', old.id, old.title_lemma, old.tags_lemma, old.category_lemma, old.body_lemma
+    );
+    INSERT INTO documents_fts(rowid, title_lemma, tags_lemma, category_lemma, body_lemma)
+    VALUES (new.id, new.title_lemma, new.tags_lemma, new.category_lemma, new.body_lemma);
 
-    INSERT INTO documents_trigram(documents_trigram, rowid, title, tags, body)
-    VALUES ('delete', old.id, old.title, old.tags, old.body);
-    INSERT INTO documents_trigram(rowid, title, tags, body)
-    VALUES (new.id, new.title, new.tags, new.body);
+    INSERT INTO documents_trigram(documents_trigram, rowid, title, tags, category, body)
+    VALUES ('delete', old.id, old.title, old.tags, old.category, old.body);
+    INSERT INTO documents_trigram(rowid, title, tags, category, body)
+    VALUES (new.id, new.title, new.tags, new.category, new.body);
 END;
 """
 
@@ -93,7 +115,30 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
 def init_knowledge_db(db_path: Path) -> None:
     """Initialize knowledge base tables, FTS5/trigram virtual tables, and sync triggers."""
     with get_connection(db_path) as conn:
+        cols = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if cols:
+            if "source_file" not in cols:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN source_file TEXT NOT NULL DEFAULT ''"
+                )
+            if "category_lemma" not in cols:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN category_lemma TEXT NOT NULL DEFAULT ''"
+                )
         conn.executescript(KNOWLEDGE_DDL)
+        if cols:
+            # Backfill document_categories for legacy databases created before this table existed.
+            has_links = conn.execute("SELECT 1 FROM document_categories LIMIT 1").fetchone()
+            if has_links is None:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO document_categories (document_id, category)
+                    SELECT id, category FROM documents
+                    """
+                )
 
 
 def init_checkpoints_db(db_path: Path) -> None:
@@ -102,20 +147,123 @@ def init_checkpoints_db(db_path: Path) -> None:
         conn.executescript(CHECKPOINTS_DDL)
 
 
+def _resolve_categories(doc: DocumentInput) -> list[str]:
+    source = doc.categories if doc.categories else [doc.category]
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in source:
+        cleaned = " ".join(str(raw).split()).strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            resolved.append(cleaned)
+    return resolved or ["general"]
+
+
+def _sync_document_categories(
+    conn: sqlite3.Connection,
+    doc_id: int,
+    categories: list[str],
+) -> None:
+    conn.execute("DELETE FROM document_categories WHERE document_id = ?", (doc_id,))
+    conn.executemany(
+        "INSERT INTO document_categories (document_id, category) VALUES (?, ?)",
+        [(doc_id, cat) for cat in categories],
+    )
+
+
 def _prepare_document_params(
     doc: DocumentInput,
     lemmatize_fn: Callable[[str], str],
-) -> tuple[str, str, str, str, str, str, str, str | None]:
-    return (
+) -> tuple[tuple[str, str, str, str, str, str, str, str, str, str | None], list[str]]:
+    categories = _resolve_categories(doc)
+    display_category = ", ".join(categories)
+    params = (
         doc.title,
         doc.tags,
         doc.body,
-        doc.category,
+        display_category,
+        doc.source_file,
         lemmatize_fn(doc.title),
         lemmatize_fn(doc.tags),
+        lemmatize_fn(" ".join(categories)),
         lemmatize_fn(doc.body),
         doc.updated_at,
     )
+    return params, categories
+
+
+def _insert_document_row(
+    conn: sqlite3.Connection,
+    doc: DocumentInput,
+    lemmatize_fn: Callable[[str], str],
+) -> int:
+    params, categories = _prepare_document_params(doc, lemmatize_fn)
+    if doc.id is not None:
+        conn.execute(
+            """
+            INSERT INTO documents (
+                id, title, tags, body, category, source_file,
+                title_lemma, tags_lemma, category_lemma, body_lemma, updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            )
+            """,
+            (doc.id, *params),
+        )
+        doc_id = doc.id
+    else:
+        cursor = conn.execute(
+            """
+            INSERT INTO documents (
+                title, tags, body, category, source_file,
+                title_lemma, tags_lemma, category_lemma, body_lemma, updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            )
+            """,
+            params,
+        )
+        assert cursor.lastrowid is not None
+        doc_id = int(cursor.lastrowid)
+    _sync_document_categories(conn, doc_id, categories)
+    return doc_id
+
+
+def _update_document_row(
+    conn: sqlite3.Connection,
+    doc_id: int,
+    doc: DocumentInput,
+    lemmatize_fn: Callable[[str], str],
+) -> bool:
+    params, categories = _prepare_document_params(doc, lemmatize_fn)
+    cursor = conn.execute(
+        """
+        UPDATE documents
+        SET title = ?,
+            tags = ?,
+            body = ?,
+            category = ?,
+            source_file = ?,
+            title_lemma = ?,
+            tags_lemma = ?,
+            category_lemma = ?,
+            body_lemma = ?,
+            updated_at = COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        WHERE id = ?
+        """,
+        (*params, doc_id),
+    )
+    if cursor.rowcount > 0:
+        _sync_document_categories(conn, doc_id, categories)
+        return True
+    return False
 
 
 def insert_document(
@@ -124,20 +272,8 @@ def insert_document(
     lemmatize_fn: Callable[[str], str],
 ) -> int:
     """Insert a single document with precomputed lemmas and return its row id."""
-    params = _prepare_document_params(doc, lemmatize_fn)
     with conn:
-        cursor = conn.execute(
-            """
-            INSERT INTO documents (
-                title, tags, body, category,
-                title_lemma, tags_lemma, body_lemma, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-            """,
-            params,
-        )
-        assert cursor.lastrowid is not None
-        return int(cursor.lastrowid)
+        return _insert_document_row(conn, doc, lemmatize_fn)
 
 
 def insert_documents_bulk(
@@ -146,21 +282,13 @@ def insert_documents_bulk(
     lemmatize_fn: Callable[[str], str],
 ) -> int:
     """Insert multiple documents in a single transaction and return inserted count."""
-    rows = [_prepare_document_params(doc, lemmatize_fn) for doc in docs]
-    if not rows:
+    doc_list = list(docs)
+    if not doc_list:
         return 0
     with conn:
-        conn.executemany(
-            """
-            INSERT INTO documents (
-                title, tags, body, category,
-                title_lemma, tags_lemma, body_lemma, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-            """,
-            rows,
-        )
-    return len(rows)
+        for doc in doc_list:
+            _insert_document_row(conn, doc, lemmatize_fn)
+    return len(doc_list)
 
 
 def update_document(
@@ -170,24 +298,8 @@ def update_document(
     lemmatize_fn: Callable[[str], str],
 ) -> bool:
     """Update an existing document and recompute its lemmas; return True if found."""
-    params = (*_prepare_document_params(doc, lemmatize_fn), doc_id)
     with conn:
-        cursor = conn.execute(
-            """
-            UPDATE documents
-            SET title = ?,
-                tags = ?,
-                body = ?,
-                category = ?,
-                title_lemma = ?,
-                tags_lemma = ?,
-                body_lemma = ?,
-                updated_at = COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-            WHERE id = ?
-            """,
-            params,
-        )
-        return cursor.rowcount > 0
+        return _update_document_row(conn, doc_id, doc, lemmatize_fn)
 
 
 def delete_document(conn: sqlite3.Connection, doc_id: int) -> bool:
@@ -212,40 +324,108 @@ def upsert_documents_by_title(
         }
         for doc in docs:
             norm_key = doc.title.strip().casefold()
-            params = _prepare_document_params(doc, lemmatize_fn)
             existing_id = title_to_id.get(norm_key)
             if existing_id is not None:
-                conn.execute(
-                    """
-                    UPDATE documents
-                    SET title = ?,
-                        tags = ?,
-                        body = ?,
-                        category = ?,
-                        title_lemma = ?,
-                        tags_lemma = ?,
-                        body_lemma = ?,
-                        updated_at = COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-                    WHERE id = ?
-                    """,
-                    (*params, existing_id),
-                )
+                _update_document_row(conn, existing_id, doc, lemmatize_fn)
                 updated += 1
             else:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO documents (
-                        title, tags, body, category,
-                        title_lemma, tags_lemma, body_lemma, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-                    """,
-                    params,
-                )
-                assert cursor.lastrowid is not None
-                title_to_id[norm_key] = int(cursor.lastrowid)
+                new_id = _insert_document_row(conn, doc, lemmatize_fn)
+                title_to_id[norm_key] = new_id
                 inserted += 1
     return inserted, updated
+
+
+def upsert_documents_by_id(
+    conn: sqlite3.Connection,
+    docs: Iterable[DocumentInput],
+    lemmatize_fn: Callable[[str], str],
+) -> tuple[int, int]:
+    """Insert or update documents matching explicit script id in one transaction."""
+    inserted = 0
+    updated = 0
+    with conn:
+        existing_ids = {
+            int(row["id"]) for row in conn.execute("SELECT id FROM documents").fetchall()
+        }
+        for doc in docs:
+            if doc.id is not None and doc.id in existing_ids:
+                _update_document_row(conn, doc.id, doc, lemmatize_fn)
+                updated += 1
+            else:
+                new_id = _insert_document_row(conn, doc, lemmatize_fn)
+                existing_ids.add(new_id)
+                inserted += 1
+    return inserted, updated
+
+
+def replace_documents_for_source(
+    conn: sqlite3.Connection,
+    source_file: str,
+    docs: Iterable[DocumentInput],
+    lemmatize_fn: Callable[[str], str],
+) -> tuple[int, int]:
+    """Replace all documents belonging to source_file in one transaction."""
+    doc_list = list(docs)
+    replaced = 0
+    inserted = 0
+    with conn:
+        if source_file:
+            cursor = conn.execute(
+                "DELETE FROM documents WHERE source_file = ?",
+                (source_file,),
+            )
+            replaced = int(cursor.rowcount)
+        for doc in doc_list:
+            _insert_document_row(conn, doc, lemmatize_fn)
+            inserted += 1
+    return inserted, replaced
+
+
+def list_sources(conn: sqlite3.Connection) -> list[SourceFileInfo]:
+    """Return imported source files summary ordered by last update descending."""
+    rows = conn.execute(
+        """
+        SELECT
+            CASE WHEN source_file = '' THEN '(без имени файла)' ELSE source_file END AS src_name,
+            source_file AS raw_source,
+            COUNT(*) AS doc_count,
+            MAX(updated_at) AS latest_update
+        FROM documents
+        GROUP BY source_file
+        ORDER BY latest_update DESC, src_name ASC
+        """
+    ).fetchall()
+
+    results: list[SourceFileInfo] = []
+    for row in rows:
+        raw_src = str(row["raw_source"])
+        cat_rows = conn.execute(
+            """
+            SELECT DISTINCT dc.category
+            FROM document_categories dc
+            JOIN documents d ON d.id = dc.document_id
+            WHERE d.source_file = ?
+            ORDER BY dc.category ASC
+            """,
+            (raw_src,),
+        ).fetchall()
+        results.append(
+            SourceFileInfo(
+                source_file=str(row["src_name"]),
+                doc_count=int(row["doc_count"]),
+                categories=[str(c["category"]) for c in cat_rows],
+                updated_at=str(row["latest_update"]),
+            )
+        )
+    return results
+
+
+def delete_documents_by_source(conn: sqlite3.Connection, source_file: str) -> int:
+    """Delete all documents originating from source_file and return deleted count."""
+    target = "" if source_file == "(без имени файла)" else source_file
+    with conn:
+        cursor = conn.execute("DELETE FROM documents WHERE source_file = ?", (target,))
+        return int(cursor.rowcount)
 
 
 def get_tg_session(conn: sqlite3.Connection, user_id: int) -> TgSession | None:

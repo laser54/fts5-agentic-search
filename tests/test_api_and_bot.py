@@ -19,6 +19,7 @@ from app.schemas import (
     CandidateDecision,
     ChatResponse,
     DocumentInput,
+    LLMStatusResponse,
     RouteDecision,
     TokenUsage,
     VerifyDecision,
@@ -248,3 +249,183 @@ def test_bot_helpers_allowlist_and_formatting() -> None:
     )
     assert "NOT_FOUND" not in nf_msg or "Проверенные запросы" in nf_msg
     assert "дроны" in nf_msg
+
+
+def test_admin_kb_upload_sources_and_skill_generation(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path, access_code="")
+    settings.admin_access_code = "adm-secret"
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+
+    def fake_skill_gen(
+        _cfg: Settings,
+        profile: str,
+        _db_path: Path,
+        user_notes: str,
+    ) -> tuple[str, int, TokenUsage]:
+        content = (
+            f"---\nname: {profile}-qa\ndb_profile: {profile}\n---\n\n"
+            f"# Профиль {profile}\nПримечания: {user_notes}\n"
+        )
+        return content, 2, TokenUsage(prompt_tokens=30, completion_tokens=40, total_tokens=70)
+
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+        skill_generator_fn=fake_skill_gen,
+    )
+
+    try:
+        with TestClient(app) as client:
+            health = client.get("/health").json()
+            assert health["admin_auth_required"] is True
+            assert health["web_upload_enabled"] is True
+
+            # Unauthenticated admin requests must fail with 401
+            assert client.post("/api/admin/verify").status_code == 401
+            assert (
+                client.post(
+                    "/api/profiles/hr/import",
+                    files=[("files", ("doc1.md", b"# HR\n\nPolicy text", "text/markdown"))],
+                ).status_code
+                == 401
+            )
+            assert client.get("/api/profiles/hr/skill").status_code == 401
+
+            headers = {"X-Admin-Code": "adm-secret"}
+            assert client.post("/api/admin/verify", headers=headers).status_code == 200
+
+            # Multi-file upload into a brand-new profile
+            upload_res = client.post(
+                "/api/profiles/hr/import",
+                headers=headers,
+                data={"overwrite": "false", "default_category": "HR"},
+                files=[
+                    (
+                        "files",
+                        ("doc1.md", "# Приём\n\nЗаявление за 3 дня.".encode(), "text/markdown"),
+                    ),
+                    ("files", ("doc2.txt", "Отпуск 28 календарных дней.".encode(), "text/plain")),
+                ],
+            )
+            assert upload_res.status_code == 200
+            body = upload_res.json()
+            assert body["profile"] == "hr"
+            assert body["total_in_db"] == 2
+            assert len(body["files"]) == 2
+
+            # Sources listing and single-file deletion
+            sources = client.get("/api/profiles/hr/sources", headers=headers)
+            assert sources.status_code == 200
+            assert {s["source_file"] for s in sources.json()} == {"doc1.md", "doc2.txt"}
+
+            del_res = client.delete(
+                "/api/profiles/hr/sources",
+                params={"source_file": "doc1.md"},
+                headers=headers,
+            )
+            assert del_res.status_code == 200
+            assert del_res.json() == {"deleted": 1, "total_in_db": 1}
+
+            # AI skill generation & manual save
+            gen_res = client.post(
+                "/api/profiles/hr/skill/generate",
+                headers=headers,
+                json={"user_notes": "Учитывать ТК РФ"},
+            )
+            assert gen_res.status_code == 200
+            gen_data = gen_res.json()
+            assert gen_data["sampled_docs"] == 2
+            assert "Учитывать ТК РФ" in gen_data["content"]
+
+            save_res = client.put(
+                "/api/profiles/hr/skill",
+                headers=headers,
+                json={"content": gen_data["content"]},
+            )
+            assert save_res.status_code == 200
+            assert save_res.json()["exists"] is True
+
+            read_skill = client.get("/api/profiles/hr/skill", headers=headers)
+            assert read_skill.status_code == 200
+            assert "Профиль hr" in read_skill.json()["content"]
+    finally:
+        runner.close()
+
+
+def test_admin_endpoints_disabled_when_web_upload_false(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    settings.enable_web_upload = False
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+    try:
+        with TestClient(app) as client:
+            assert client.post("/api/admin/verify").status_code == 403
+            assert client.get("/api/profiles/support/sources").status_code == 403
+    finally:
+        runner.close()
+
+
+def test_llm_status_endpoint_and_admin_rate_limit(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    settings.admin_access_code = "top-secret"
+    settings.llm_api_key = "sk-test"
+    settings.llm_model = "deepseek-v4.1-flash"
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+
+    calls = {"count": 0}
+
+    def fake_probe(cfg: Settings) -> LLMStatusResponse:
+        calls["count"] += 1
+        return LLMStatusResponse(
+            status="active" if calls["count"] == 1 else "auth_error",
+            model=cfg.llm_model,
+            provider="opencode.ai",
+            latency_ms=42.5,
+            detail="OK" if calls["count"] == 1 else "HTTP 401",
+            checked_at="2026-12-01T00:00:00Z",
+        )
+
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+        llm_health_fn=fake_probe,
+    )
+    try:
+        with TestClient(app) as client:
+            health = client.get("/health").json()
+            assert health["llm_model"] == "deepseek-v4.1-flash"
+            assert health["llm_provider"] == "opencode.ai"
+            assert health["llm_configured"] is True
+
+            first = client.get("/api/llm/status")
+            assert first.status_code == 200
+            assert first.json()["status"] == "active"
+
+            # Cached within TTL
+            second = client.get("/api/llm/status")
+            assert second.status_code == 200
+            assert calls["count"] == 1
+
+            # Explicit refresh bypasses TTL cache
+            refreshed = client.get("/api/llm/status?refresh=true")
+            assert refreshed.status_code == 200
+            assert refreshed.json()["status"] == "auth_error"
+            assert calls["count"] == 2
+
+            # Brute-force protection locks out after 8 wrong attempts
+            for _ in range(8):
+                r = client.post("/api/admin/verify", headers={"X-Admin-Code": "wrong"})
+                assert r.status_code == 401
+            blocked = client.post("/api/admin/verify", headers={"X-Admin-Code": "top-secret"})
+            assert blocked.status_code == 429
+    finally:
+        runner.close()

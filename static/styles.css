@@ -389,10 +389,22 @@ dialog.sh-dialog {
   background-color: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--shadow-lg);
-  max-width: min(720px, calc(100vw - 2rem));
+  max-width: min(760px, calc(100vw - 1.5rem));
   width: 100%;
-  max-height: min(85vh, 780px);
+  max-height: min(88dvh, 820px);
   overscroll-behavior: contain;
+}
+
+.sh-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  background-color: var(--muted);
+  border-radius: 0.75rem;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sh-dropzone-active {
+  border-color: var(--ring);
+  background-color: var(--accent);
 }
 
 dialog.sh-dialog::backdrop {

@@ -43,13 +43,19 @@
           <h1 class="text-sm font-semibold tracking-tight leading-none truncate">
             FTS5 Agentic
           </h1>
-          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border sh-border sh-text-muted whitespace-nowrap shrink-0"
-                style="background-color: var(--secondary);"
-                :title="isStreaming ? 'Агент выполняет поиск' : 'Локальный SQLite FTS5 готов'">
+          <button type="button"
+                  @click="checkLlmStatus(true)"
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border sh-border sh-text-muted hover:text-[var(--foreground)] hover:border-[var(--border-strong)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  style="background-color: var(--secondary);"
+                  :title="`${llmStatus.model || 'LLM'} (${llmStatusLabel()}): ${llmStatus.detail} — нажмите для проверки`">
             <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="isStreaming ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'"></span>
-            <span class="hidden sm:inline" x-text="isStreaming ? 'Поиск...' : 'SQLite FTS5'"></span>
-          </span>
+                  :class="[isStreaming || llmChecking ? 'animate-pulse' : '', isStreaming ? 'bg-amber-400' : llmDotClass()]"></span>
+            <span class="hidden sm:inline font-mono max-w-[160px] truncate"
+                  x-text="isStreaming ? 'Поиск...' : (llmStatus.model || 'LLM')"></span>
+            <span class="hidden md:inline text-[10px] tabular-nums"
+                  x-show="!isStreaming && llmStatus.status === 'active' && llmStatus.latencyMs !== null"
+                  x-text="`· ${Math.round(llmStatus.latencyMs)}ms`"></span>
+          </button>
         </div>
         <p class="text-[11px] leading-tight sh-text-muted truncate mt-0.5">
           Zero-Infra поиск по базе знаний
@@ -206,15 +212,39 @@
       </div>
 
       <!-- History Footer -->
-      <div class="shrink-0 border-t sh-border px-3 py-2.5 flex items-center justify-between gap-2 text-[11px] sh-text-muted"
+      <div class="shrink-0 border-t sh-border p-2.5 space-y-2"
            style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
-        <span class="truncate">Локально в браузере</span>
         <button type="button"
-                x-show="conversations.length > 0"
-                @click="requestClearHistory()"
-                class="sh-btn h-7 px-2 text-[11px]"
-                :class="confirmClearHistory ? 'sh-badge-error' : 'sh-btn-ghost'"
-                x-text="confirmClearHistory ? 'Подтвердить?' : 'Очистить'"></button>
+                x-show="webUploadEnabled"
+                @click="openKbModal('files')"
+                class="sh-btn sh-btn-outline h-8 w-full justify-between px-2.5">
+          <span class="inline-flex items-center gap-2">
+            <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" x2="12" y1="3" y2="15"/>
+            </svg>
+            <span>Управление БЗ</span>
+          </span>
+          <svg x-show="adminAuthRequired && !adminUnlocked"
+               class="w-3 h-3 sh-text-muted shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span x-show="adminAuthRequired && adminUnlocked"
+                class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                title="Сессия администратора активна"></span>
+        </button>
+
+        <div class="flex items-center justify-between gap-2 px-1 text-[11px] sh-text-muted">
+          <span class="truncate">Локально в браузере</span>
+          <button type="button"
+                  x-show="conversations.length > 0"
+                  @click="requestClearHistory()"
+                  class="sh-btn h-6 px-1.5 text-[11px]"
+                  :class="confirmClearHistory ? 'sh-badge-error' : 'sh-btn-ghost'"
+                  x-text="confirmClearHistory ? 'Подтвердить?' : 'Очистить'"></button>
+        </div>
       </div>
     </aside>
 
@@ -588,6 +618,20 @@
                     </select>
                   </div>
 
+                  <!-- Upload / Manage KB Button -->
+                  <button type="button"
+                          x-show="webUploadEnabled"
+                          @click="openKbModal('files')"
+                          class="sh-btn sh-btn-ghost h-8 w-8 shrink-0"
+                          title="Загрузить файлы и настроить SKILL.md"
+                          aria-label="Управление базой знаний">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="17 8 12 3 7 8"/>
+                      <line x1="12" x2="12" y1="3" y2="15"/>
+                    </svg>
+                  </button>
+
                   <!-- Context Pill (AI Elements Context) -->
                   <button type="button"
                           @click="inspectorOpen = true"
@@ -685,6 +729,32 @@
             <div class="text-sm font-mono font-semibold tabular-nums mt-0.5"
                  x-text="inspectedMetrics().tokens ? inspectedMetrics().tokens : '—'"></div>
           </div>
+        </div>
+
+        <!-- Active LLM Model & Health Card -->
+        <div class="p-2.5 rounded-lg sh-muted flex items-center justify-between gap-2">
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :class="[llmChecking ? 'animate-pulse' : '', llmDotClass()]"></span>
+              <span class="font-mono text-[11px] font-medium truncate"
+                    x-text="llmStatus.model || 'LLM не задана'"></span>
+            </div>
+            <div class="text-[11px] sh-text-muted truncate"
+                 x-text="`${llmStatusLabel()}${llmStatus.provider ? ' · ' + llmStatus.provider : ''}`"
+                 :title="llmStatus.detail"></div>
+          </div>
+          <button type="button"
+                  @click="checkLlmStatus(true)"
+                  :disabled="llmChecking"
+                  class="sh-btn sh-btn-ghost h-7 w-7 shrink-0"
+                  title="Проверить доступность LLM сейчас"
+                  aria-label="Проверить доступность LLM">
+            <svg class="w-3.5 h-3.5" :class="llmChecking ? 'animate-spin' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+          </button>
         </div>
       </div>
 
@@ -872,6 +942,428 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Knowledge Base & SKILL.md Manager Dialog (Admin Protected) -->
+  <dialog id="kbModal"
+          class="sh-dialog"
+          @click="if ($event.target === $el) $el.close()">
+    <div class="flex flex-col max-h-[88dvh]">
+      <!-- Modal Header -->
+      <div class="shrink-0 px-4 sm:px-5 py-3.5 border-b sh-border flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-lg sh-muted flex items-center justify-center shrink-0">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+              <path d="M3 12a9 3 0 0 0 18 0"/>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold truncate">Управление базой знаний</h3>
+            <p class="text-[11px] sh-text-muted truncate">
+              Импорт файлов (XLSX, CSV, PDF, DOCX, MD, TXT) и настройка SKILL.md
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span x-show="adminAuthRequired && adminUnlocked"
+                class="hidden sm:inline-flex sh-badge sh-badge-success">
+            Доступ открыт
+          </span>
+          <span x-show="!adminAuthRequired"
+                class="hidden sm:inline-flex sh-badge sh-badge-warning"
+                title="ADMIN_ACCESS_CODE не задан — загрузка открыта без пароля">
+            Локальный режим
+          </span>
+          <button type="button"
+                  x-show="adminAuthRequired && adminUnlocked"
+                  @click="logoutAdmin()"
+                  class="sh-btn sh-btn-ghost h-8 px-2.5 text-xs"
+                  title="Заблокировать доступ администратора">
+            Выйти
+          </button>
+          <button type="button"
+                  @click="closeKbModal()"
+                  class="sh-btn sh-btn-ghost h-8 w-8"
+                  aria-label="Закрыть">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Admin Password Gate (shown when ADMIN_ACCESS_CODE is set and not unlocked) -->
+      <template x-if="adminAuthRequired && !adminUnlocked">
+        <form @submit.prevent="submitAdminLogin()" class="p-5 sm:p-6 space-y-4">
+          <div class="p-4 rounded-xl sh-muted space-y-2">
+            <div class="flex items-center gap-2 text-xs font-semibold">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+              <span>Требуется пароль администратора</span>
+            </div>
+            <p class="text-xs leading-relaxed sh-text-muted">
+              Загрузка файлов, удаление источников и ИИ-генерация <span class="sh-inline-code">SKILL.md</span> защищены паролем. Пароль хранится только в текущей вкладке браузера и сбрасывается после её закрытия.
+            </p>
+          </div>
+
+          <div class="space-y-2">
+            <label class="sr-only" for="adminCodeInput">Пароль администратора</label>
+            <div class="relative flex items-center">
+              <input id="adminCodeInput"
+                     :type="showAdminCode ? 'text' : 'password'"
+                     autocomplete="current-password"
+                     x-model="adminCodeDraft"
+                     placeholder="Введите пароль загрузки (ADMIN_ACCESS_CODE)"
+                     class="w-full h-10 pl-3 pr-10 rounded-lg text-base sm:text-sm sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+              <button type="button"
+                      @click="showAdminCode = !showAdminCode"
+                      class="absolute right-1.5 sh-btn sh-btn-ghost h-8 w-8"
+                      :title="showAdminCode ? 'Скрыть пароль' : 'Показать пароль'"
+                      aria-label="Показать или скрыть пароль">
+                <svg x-show="!showAdminCode" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg x-show="showAdminCode" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                  <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                  <line x1="2" x2="22" y1="2" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            <p x-show="adminAuthError"
+               class="text-xs"
+               style="color: var(--status-error);"
+               x-text="adminAuthError"></p>
+          </div>
+
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="closeKbModal()" class="sh-btn sh-btn-outline h-9 px-3">
+              Отмена
+            </button>
+            <button type="submit"
+                    :disabled="adminVerifying"
+                    class="sh-btn sh-btn-primary h-9 px-4">
+              <span x-text="adminVerifying ? 'Проверка...' : 'Войти'"></span>
+            </button>
+          </div>
+        </form>
+      </template>
+
+      <!-- Unlocked Admin Workspace -->
+      <template x-if="!adminAuthRequired || adminUnlocked">
+        <div class="flex-1 min-h-0 flex flex-col">
+
+          <!-- Profile Picker + Section Tabs -->
+          <div class="shrink-0 px-4 sm:px-5 py-3 border-b sh-border flex flex-wrap items-center justify-between gap-2.5"
+               style="background-color: var(--card);">
+            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+              <span class="text-xs sh-text-muted">Профиль:</span>
+
+              <template x-if="!kbNewProfileMode">
+                <div class="flex items-center gap-1.5">
+                  <select x-model="kbProfile"
+                          @change="onKbProfileChange()"
+                          class="h-8 px-2.5 rounded-lg text-xs font-medium sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                    <template x-for="p in profiles" :key="p.id">
+                      <option :value="p.id" x-text="`${p.id} (${p.doc_count})`"></option>
+                    </template>
+                    <template x-if="!profiles.some(p => p.id === kbProfile)">
+                      <option :value="kbProfile" x-text="`${kbProfile} (новый)`"></option>
+                    </template>
+                  </select>
+                  <button type="button"
+                          @click="startNewKbProfile()"
+                          class="sh-btn sh-btn-outline h-8 px-2.5">
+                    + Новый
+                  </button>
+                </div>
+              </template>
+
+              <template x-if="kbNewProfileMode">
+                <div class="flex items-center gap-1.5">
+                  <input type="text"
+                         x-model="kbNewProfileInput"
+                         @keydown.enter.prevent="confirmNewKbProfile()"
+                         placeholder="например: hr-docs"
+                         class="h-8 w-36 px-2.5 rounded-lg text-xs font-mono sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                  <button type="button" @click="confirmNewKbProfile()" class="sh-btn sh-btn-primary h-8 px-2.5">
+                    ОК
+                  </button>
+                  <button type="button" @click="kbNewProfileMode = false" class="sh-btn sh-btn-ghost h-8 px-2">
+                    Отмена
+                  </button>
+                </div>
+              </template>
+            </div>
+
+            <!-- Segmented Tabs -->
+            <div class="inline-flex items-center p-0.5 rounded-lg sh-muted">
+              <button type="button"
+                      @click="kbTab = 'files'"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'files' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Файлы и источники
+              </button>
+              <button type="button"
+                      @click="kbTab = 'skill'"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'skill' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Скилл (SKILL.md)
+              </button>
+            </div>
+          </div>
+
+          <!-- Scrollable Tab Body -->
+          <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 sm:p-5 space-y-5">
+
+            <!-- TAB 1: Files & Sources -->
+            <div x-show="kbTab === 'files'" class="space-y-4">
+              <!-- Drag & Drop Zone -->
+              <label for="kbFileInput"
+                     @dragover.prevent="kbDragOver = true"
+                     @dragleave.prevent="kbDragOver = false"
+                     @drop.prevent="handleKbDrop($event)"
+                     class="sh-dropzone block p-5 sm:p-6 text-center cursor-pointer"
+                     :class="kbDragOver ? 'sh-dropzone-active' : ''">
+                <input id="kbFileInput"
+                       type="file"
+                       multiple
+                       accept=".xlsx,.xlsm,.csv,.pdf,.docx,.md,.txt,.jsonl"
+                       @change="handleKbFileInput($event)"
+                       class="sr-only" />
+                <div class="mx-auto w-10 h-10 rounded-xl sh-card flex items-center justify-center mb-2.5">
+                  <svg class="w-5 h-5 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" x2="12" y1="3" y2="15"/>
+                  </svg>
+                </div>
+                <div class="text-xs sm:text-sm font-medium">
+                  Перетащите 1 или несколько файлов сюда, или нажмите для выбора
+                </div>
+                <p class="text-[11px] sh-text-muted mt-1">
+                  Поддержка: <span class="font-mono">.xlsx .csv .pdf .docx .md .txt .jsonl</span> · до <span class="font-mono" x-text="`${maxUploadMb} МБ`"></span> на файл
+                </p>
+              </label>
+
+              <!-- Selected Queue -->
+              <template x-if="kbSelectedFiles.length > 0">
+                <div class="p-3 rounded-xl sh-card space-y-2">
+                  <div class="flex items-center justify-between text-xs">
+                    <span class="font-medium" x-text="`Выбрано файлов: ${kbSelectedFiles.length}`"></span>
+                    <button type="button" @click="kbSelectedFiles = []" class="sh-btn sh-btn-ghost h-6 px-2 text-[11px]">
+                      Очистить
+                    </button>
+                  </div>
+                  <div class="space-y-1.5 max-h-36 overflow-y-auto thin-scroll">
+                    <template x-for="(file, idx) in kbSelectedFiles" :key="`${file.name}-${idx}`">
+                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg sh-muted text-xs">
+                        <span class="truncate font-mono text-[11px]" x-text="file.name"></span>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span class="font-mono text-[10px] sh-text-muted tabular-nums" x-text="formatBytes(file.size)"></span>
+                          <button type="button" @click="removeKbFile(idx)" class="sh-btn sh-btn-ghost h-6 w-6" aria-label="Убрать файл">
+                            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M18 6 6 18M6 6l12 12"/>
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Upload Options -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="space-y-1">
+                  <label class="block text-[11px] font-medium sh-text-muted" for="kbDefaultCat">
+                    Категория по умолчанию (для PDF/DOCX/MD/TXT)
+                  </label>
+                  <input id="kbDefaultCat"
+                         type="text"
+                         x-model="kbDefaultCategory"
+                         placeholder="Если пусто — из имени файла"
+                         class="w-full h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                </div>
+
+                <label class="flex items-center gap-2.5 p-2.5 rounded-lg sh-muted cursor-pointer self-end h-9">
+                  <input type="checkbox" x-model="kbOverwrite" class="rounded accent-zinc-500" />
+                  <span class="text-xs">Перезаписать профиль с нуля</span>
+                </label>
+              </div>
+
+              <p x-show="kbUploadError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="kbUploadError"></p>
+
+              <!-- Upload Action Row -->
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11px] sh-text-muted">
+                  Повторная загрузка файла обновляет только его документы, не затирая остальные файлы.
+                </span>
+                <button type="button"
+                        @click="uploadKbFiles()"
+                        :disabled="kbUploading || kbSelectedFiles.length === 0"
+                        class="sh-btn sh-btn-primary h-9 px-4 shrink-0">
+                  <span x-text="kbUploading ? 'Индексация...' : 'Загрузить и проиндексировать'"></span>
+                </button>
+              </div>
+
+              <!-- Import Results -->
+              <template x-if="kbImportResults">
+                <div class="p-3.5 rounded-xl border space-y-2.5"
+                     style="background-color: var(--status-success-bg); border-color: var(--status-success-border);">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-xs font-semibold" style="color: var(--status-success);"
+                          x-text="`Готово! Всего в профиле «${kbImportResults.profile}»: ${kbImportResults.total_in_db} док.`"></span>
+                    <button type="button"
+                            @click="kbTab = 'skill'; loadProfileSkill()"
+                            class="sh-btn sh-btn-outline h-7 px-2.5 text-[11px]">
+                      Настроить SKILL.md с ИИ →
+                    </button>
+                  </div>
+                  <div class="space-y-1.5">
+                    <template x-for="(rep, rIdx) in kbImportResults.files" :key="rIdx">
+                      <div class="p-2 rounded-lg text-xs sh-card space-y-1">
+                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                          <span class="font-mono text-[11px] font-medium truncate" x-text="rep.source"></span>
+                          <span class="font-mono text-[11px] sh-text-muted tabular-nums"
+                                x-text="`+${rep.inserted} / обн. ${rep.updated} / проп. ${rep.skipped_empty}`"></span>
+                        </div>
+                        <template x-if="rep.errors && rep.errors.length">
+                          <div class="text-[11px]" style="color: var(--status-warning);"
+                               x-text="`Замечания (${rep.errors.length}): ${rep.errors.slice(0, 2).join('; ')}`"></div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Existing Source Files in Profile -->
+              <div class="pt-2 border-t sh-border space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold">Источники в профиле</span>
+                  <span class="font-mono text-[11px] sh-text-muted tabular-nums"
+                        x-text="kbSourcesLoading ? 'Загрузка...' : `${kbSources.length} файл.`"></span>
+                </div>
+
+                <template x-if="!kbSourcesLoading && kbSources.length === 0">
+                  <p class="text-xs sh-text-muted">В этом профиле пока нет загруженных файлов.</p>
+                </template>
+
+                <div x-show="kbSources.length > 0" class="space-y-1.5 max-h-44 overflow-y-auto thin-scroll">
+                  <template x-for="src in kbSources" :key="src.source_file">
+                    <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg sh-muted text-xs">
+                      <div class="min-w-0">
+                        <div class="font-mono text-[11px] font-medium truncate" x-text="src.source_file"></div>
+                        <div class="text-[11px] sh-text-muted truncate"
+                             x-text="`${src.doc_count} док. · ${src.categories.slice(0, 3).join(', ')}${src.categories.length > 3 ? '…' : ''}`"></div>
+                      </div>
+                      <button type="button"
+                              @click="removeKbSource(src.source_file)"
+                              class="sh-btn h-7 px-2 shrink-0 text-[11px]"
+                              :class="kbDeleteConfirm === src.source_file ? 'sh-badge-error' : 'sh-btn-ghost'"
+                              x-text="kbDeleteConfirm === src.source_file ? 'Удалить?' : 'Удалить'"></button>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 2: SKILL.md Editor & AI Generator -->
+            <div x-show="kbTab === 'skill'" class="space-y-3.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="sh-badge"
+                        :class="skillExists ? 'sh-badge-success' : 'sh-badge-warning'"
+                        x-text="skillExists ? 'SKILL.md настроен' : 'SKILL.md ещё не создан'"></span>
+                  <span class="font-mono text-[11px] sh-text-muted truncate" x-text="skillPath"></span>
+                </div>
+                <span x-show="skillLoading" class="text-xs sh-text-muted">Загрузка...</span>
+              </div>
+
+              <!-- AI Auto-fill Bar -->
+              <div class="p-3 rounded-xl sh-muted space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span class="text-xs font-medium">Заполнить с помощью ИИ по загруженным документам</span>
+                  <span class="text-[11px] sh-text-muted">Используется текущая модель из конфига</span>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <input type="text"
+                         x-model="skillNotes"
+                         placeholder="Опционально: укажите особенности домена, сленг или строгие правила..."
+                         class="flex-1 h-9 px-3 rounded-lg text-xs border sh-border focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"
+                         style="background-color: var(--background);" />
+                  <button type="button"
+                          @click="generateProfileSkillWithAI()"
+                          :disabled="skillGenerating"
+                          class="sh-btn sh-btn-primary h-9 px-3.5 shrink-0">
+                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>
+                    </svg>
+                    <span x-text="skillGenerating ? 'Генерирую...' : 'Заполнить ИИ'"></span>
+                  </button>
+                </div>
+                <p x-show="skillGenStats" class="text-[11px]" style="color: var(--status-success);" x-text="skillGenStats"></p>
+              </div>
+
+              <p x-show="skillError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="skillError"></p>
+
+              <!-- Markdown Editor -->
+              <div class="space-y-1.5">
+                <label class="sr-only" for="skillEditor">Содержимое SKILL.md</label>
+                <textarea id="skillEditor"
+                          x-model="skillContent"
+                          rows="12"
+                          placeholder="# Заголовок профиля&#10;&#10;Нажмите «Заполнить ИИ» после загрузки документов или напишите правила вручную..."
+                          class="w-full p-3 rounded-xl font-mono text-xs leading-relaxed sh-muted thin-scroll resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span x-show="skillSaved" class="text-xs font-medium" style="color: var(--status-success);">
+                  Сохранено! Новые запросы сразу используют обновлённый SKILL.md.
+                </span>
+                <span x-show="!skillSaved" class="text-[11px] sh-text-muted">
+                  Изменения применяются сразу без перезапуска сервера.
+                </span>
+                <button type="button"
+                        @click="saveProfileSkill()"
+                        :disabled="skillSaving || !skillContent.trim()"
+                        class="sh-btn sh-btn-primary h-9 px-4">
+                  <span x-text="skillSaving ? 'Сохранение...' : 'Сохранить SKILL.md'"></span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Modal Footer -->
+          <div class="shrink-0 px-4 sm:px-5 py-3 border-t sh-border flex items-center justify-between gap-2"
+               style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom));">
+            <button type="button" @click="closeKbModal()" class="sh-btn sh-btn-outline h-8 px-3">
+              Закрыть
+            </button>
+            <button type="button"
+                    @click="useKbProfileInChat()"
+                    class="sh-btn sh-btn-secondary h-8 px-3">
+              Перейти в чат с «<span x-text="kbProfile"></span>»
+            </button>
+          </div>
+        </div>
+      </template>
+    </div>
   </dialog>
 </body>
 </html>

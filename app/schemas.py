@@ -8,10 +8,13 @@ from pydantic import BaseModel, Field
 class DocumentInput(BaseModel):
     """Input payload for inserting or updating a knowledge base document."""
 
+    id: int | None = Field(default=None, ge=1)
     title: str = Field(min_length=1)
     body: str = Field(min_length=1)
     category: str = Field(default="general", min_length=1)
+    categories: list[str] = Field(default_factory=list)
     tags: str = Field(default="")
+    source_file: str = Field(default="")
     updated_at: str | None = Field(default=None)
 
 
@@ -23,6 +26,7 @@ class DocumentRecord(BaseModel):
     tags: str
     body: str
     category: str
+    source_file: str = ""
     updated_at: str
 
 
@@ -186,3 +190,61 @@ class TgSessionUpdate(BaseModel):
 
     active_thread_id: str = Field(min_length=1)
     profile: str = Field(min_length=1)
+
+
+class SourceFileInfo(BaseModel):
+    """Summary of documents imported from a single source file."""
+
+    source_file: str
+    doc_count: int
+    categories: list[str] = Field(default_factory=list)
+    updated_at: str
+
+
+class BatchImportResponse(BaseModel):
+    """Result of uploading one or multiple KB files into a profile."""
+
+    profile: str
+    total_in_db: int
+    files: list[ImportReport] = Field(default_factory=list)
+
+
+class SkillDocumentResponse(BaseModel):
+    """Current SKILL.md content and metadata for a profile."""
+
+    profile: str
+    exists: bool
+    path: str
+    content: str
+
+
+class SkillUpdateRequest(BaseModel):
+    """Payload to save updated SKILL.md markdown for a profile."""
+
+    content: str = Field(min_length=1)
+
+
+class SkillGenerateRequest(BaseModel):
+    """Optional user instructions for LLM-assisted SKILL.md generation."""
+
+    user_notes: str = Field(default="", max_length=2000)
+
+
+class SkillGenerateResponse(BaseModel):
+    """Generated SKILL.md draft and token accounting."""
+
+    profile: str
+    content: str
+    sampled_docs: int
+    usage: TokenUsage = Field(default_factory=TokenUsage)
+
+
+class LLMStatusResponse(BaseModel):
+    """Live connectivity and configuration status for the configured LLM endpoint."""
+
+    status: Literal["active", "unconfigured", "auth_error", "unreachable"]
+    model: str
+    provider: str
+    latency_ms: float | None = None
+    detail: str
+    checked_at: str

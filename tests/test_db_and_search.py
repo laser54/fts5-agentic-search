@@ -145,6 +145,60 @@ def test_bm25_weights_prioritize_title_over_tags_and_body(tmp_path: Path) -> Non
         assert [h.id for h in hits] == [title_id, tags_id, body_id]
 
 
+def test_bm25_four_tier_weights_and_explicit_id(tmp_path: Path) -> None:
+    db_path = tmp_path / "weights_4col.db"
+    init_knowledge_db(db_path)
+    with get_connection(db_path) as conn:
+        body_id = insert_document(
+            conn,
+            DocumentInput(
+                id=40,
+                title="Общий регламент",
+                tags="правила",
+                category="Прочее",
+                body="Оформление описи выполняется после визирования документа.",
+            ),
+            lemmatize_text,
+        )
+        cat_id = insert_document(
+            conn,
+            DocumentInput(
+                id=30,
+                title="Передача дел",
+                tags="дела",
+                category="Визирование",
+                body="Документы готовятся согласно инструкции подразделения.",
+            ),
+            lemmatize_text,
+        )
+        tags_id = insert_document(
+            conn,
+            DocumentInput(
+                id=20,
+                title="Сроки хранения",
+                tags="визирование, номенклатура",
+                category="Работа с РК",
+                body="Стандартная процедура хранения документов.",
+            ),
+            lemmatize_text,
+        )
+        title_id = insert_document(
+            conn,
+            DocumentInput(
+                id=10,
+                title="Порядок визирования проектов",
+                tags="модуль",
+                category="Права",
+                body="Для доступа создаётся заявка в СУЗ.",
+            ),
+            lemmatize_text,
+        )
+
+        hits = search_fts5(conn, ["визирование"], limit=4)
+        assert [h.id for h in hits] == [title_id, tags_id, cat_id, body_id]
+        assert [h.id for h in hits] == [10, 20, 30, 40]
+
+
 def test_trigram_fallback_handles_typos(tmp_path: Path) -> None:
     db_path = tmp_path / "trigram.db"
     init_knowledge_db(db_path)

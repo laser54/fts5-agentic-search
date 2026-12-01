@@ -1,0 +1,52 @@
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://opencode.ai/zen/go/v1}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-v4.1-flash}"
+      DEFAULT_PROFILE: "${DEFAULT_PROFILE:-support}"
+      DATA_DIR: /app/data
+      SKILLS_DIR: /app/skills
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      WEB_ACCESS_CODE: "${WEB_ACCESS_CODE:-}"
+      ADMIN_ACCESS_CODE: "${ADMIN_ACCESS_CODE:-}"
+      ENABLE_WEB_UPLOAD: "${ENABLE_WEB_UPLOAD:-true}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
+    volumes:
+      - fts5_data:/app/data
+      - fts5_skills:/app/skills
+    healthcheck:
+      test:
+        [
+          "CMD",
+          ".venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  bot:
+    build: .
+    profiles: ["bot"]
+    restart: unless-stopped
+    command: [".venv/bin/python", "-m", "app.bot"]
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: http://api:8000
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_ALLOWLIST: "${TELEGRAM_ALLOWLIST:-}"
+      DEFAULT_PROFILE: "${DEFAULT_PROFILE:-support}"
+
+volumes:
+  fts5_data: {}
+  fts5_skills: {}

@@ -121,14 +121,19 @@ def _query_fts_table(
             d.title,
             d.category,
             d.body,
-            bm25({table}, 10.0, 5.0, 1.0) AS score
+            bm25({table}, 10.0, 6.0, 2.0, 1.0) AS score
         FROM {table}
         JOIN documents d ON d.id = {table}.rowid
         WHERE {table} MATCH ?
     """
     params: list[object] = [match_expr]
     if category is not None:
-        sql += " AND d.category = ?"
+        sql += """
+            AND EXISTS (
+                SELECT 1 FROM document_categories dc
+                WHERE dc.document_id = d.id AND dc.category = ?
+            )
+        """
         params.append(category)
     sql += " ORDER BY score ASC LIMIT ?"
     params.append(limit)
@@ -221,7 +226,7 @@ def list_catalog(
         cat_rows = conn.execute(
             """
             SELECT category, COUNT(*) AS doc_count
-            FROM documents
+            FROM document_categories
             GROUP BY category
             ORDER BY category ASC
             """
@@ -230,7 +235,14 @@ def list_catalog(
         for row in cat_rows:
             cat_name = str(row["category"])
             sample_rows = conn.execute(
-                "SELECT title FROM documents WHERE category = ? ORDER BY id ASC LIMIT 3",
+                """
+                SELECT d.title
+                FROM documents d
+                JOIN document_categories dc ON dc.document_id = d.id
+                WHERE dc.category = ?
+                ORDER BY d.id ASC
+                LIMIT 3
+                """,
                 (cat_name,),
             ).fetchall()
             summaries.append(
@@ -244,10 +256,11 @@ def list_catalog(
 
     doc_rows = conn.execute(
         """
-        SELECT id, title, tags, category
-        FROM documents
-        WHERE category = ?
-        ORDER BY id ASC
+        SELECT d.id, d.title, d.tags, d.category
+        FROM documents d
+        JOIN document_categories dc ON dc.document_id = d.id
+        WHERE dc.category = ?
+        ORDER BY d.id ASC
         """,
         (category,),
     ).fetchall()
@@ -287,7 +300,7 @@ def get_documents(
     placeholders = ", ".join("?" for _ in ordered_unique)
     rows = conn.execute(
         f"""
-        SELECT id, title, tags, body, category, updated_at
+        SELECT id, title, tags, body, category, source_file, updated_at
         FROM documents
         WHERE id IN ({placeholders})
         """,
@@ -300,6 +313,7 @@ def get_documents(
             tags=str(row["tags"]),
             body=str(row["body"]),
             category=str(row["category"]),
+            source_file=str(row["source_file"]),
             updated_at=str(row["updated_at"]),
         )
         for row in rows

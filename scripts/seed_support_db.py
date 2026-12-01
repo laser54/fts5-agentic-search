@@ -9,9 +9,12 @@ from app.db import (
     get_connection,
     init_knowledge_db,
     insert_documents_bulk,
-    upsert_documents_by_title,
 )
-from app.importer import import_legacy_qa_sqlite, import_xlsx_to_db
+from app.importer import (
+    SUPPORTED_IMPORT_EXTENSIONS,
+    import_file_to_db,
+    import_legacy_qa_sqlite,
+)
 from app.schemas import DocumentInput, ImportReport
 from app.search import lemmatize_text
 
@@ -481,7 +484,7 @@ def parse_args() -> argparse.Namespace:
         "--input",
         type=Path,
         default=None,
-        help="Path to a single .xlsx or .jsonl file with Q&A scripts.",
+        help="Path to a KB file (.xlsx, .csv, .pdf, .docx, .md, .txt, or .jsonl).",
     )
     parser.add_argument(
         "--from-legacy-db",
@@ -530,34 +533,15 @@ def main() -> None:
 
     if args.input is not None:
         suffix = args.input.suffix.lower()
-        if suffix in {".xlsx", ".xlsm"}:
-            report = import_xlsx_to_db(args.input, db_path, overwrite=args.overwrite)
+        if suffix in SUPPORTED_IMPORT_EXTENSIONS:
+            report = import_file_to_db(args.input, db_path, overwrite=args.overwrite)
             with get_connection(db_path) as conn:
                 total = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
-            _print_report(report, db_path, total)
-            return
-        if suffix == ".jsonl":
-            if args.overwrite:
-                for ext in ("", "-wal", "-shm"):
-                    candidate = Path(f"{db_path}{ext}")
-                    if candidate.exists():
-                        candidate.unlink()
-            init_knowledge_db(db_path)
-            docs = load_jsonl_docs(args.input)
-            with get_connection(db_path) as conn:
-                inserted, updated = upsert_documents_by_title(conn, docs, lemmatize_text)
-                total = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
-            report = ImportReport(
-                source=str(args.input),
-                total_rows=len(docs),
-                inserted=inserted,
-                updated=updated,
-                skipped_empty=0,
-            )
             _print_report(report, db_path, total)
             return
         raise SystemExit(
-            f"Unsupported input format '{args.input.suffix}'. Expected .xlsx or .jsonl."
+            f"Unsupported input format '{args.input.suffix}'. "
+            f"Supported: {', '.join(sorted(SUPPORTED_IMPORT_EXTENSIONS))}."
         )
 
     if args.overwrite:

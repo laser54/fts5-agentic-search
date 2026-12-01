@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000)
     web_access_code: str = Field(default="")
+    admin_access_code: str = Field(default="")
+    enable_web_upload: bool = Field(default=True)
+    max_upload_mb: int = Field(default=25, ge=1, le=200)
 
     telegram_bot_token: str = Field(default="")
     telegram_allowlist: str = Field(default="")

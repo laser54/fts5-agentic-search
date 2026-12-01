@@ -14,6 +14,52 @@ function agenticSearchApp() {
     accessCode: localStorage.getItem("fts5_access_code") || "",
     accessCodeDraft: "",
 
+    adminAuthRequired: false,
+    webUploadEnabled: true,
+    maxUploadMb: 25,
+    adminCode: sessionStorage.getItem("fts5_admin_code") || "",
+    adminCodeDraft: "",
+    showAdminCode: false,
+    adminUnlocked: false,
+    adminAuthError: "",
+    adminVerifying: false,
+
+    llmStatus: {
+      status: "checking",
+      model: "",
+      provider: "",
+      latencyMs: null,
+      detail: "Проверка подключения к LLM...",
+      checkedAt: "",
+    },
+    llmChecking: false,
+
+    kbTab: "files",
+    kbProfile: localStorage.getItem("fts5_profile") || "support",
+    kbNewProfileMode: false,
+    kbNewProfileInput: "",
+    kbDragOver: false,
+    kbSelectedFiles: [],
+    kbOverwrite: false,
+    kbDefaultCategory: "",
+    kbUploading: false,
+    kbUploadError: "",
+    kbImportResults: null,
+    kbSources: [],
+    kbSourcesLoading: false,
+    kbDeleteConfirm: "",
+
+    skillExists: false,
+    skillPath: "",
+    skillContent: "",
+    skillLoading: false,
+    skillSaving: false,
+    skillSaved: false,
+    skillError: "",
+    skillNotes: "",
+    skillGenerating: false,
+    skillGenStats: "",
+
     historyOpen:
       typeof window !== "undefined"
         ? window.innerWidth >= 1024
@@ -56,6 +102,8 @@ function agenticSearchApp() {
       this.loadConversations();
       this.restoreActiveConversation();
       await this.loadHealthAndProfiles();
+      // Probe live LLM connectivity without blocking initial UI render.
+      this.checkLlmStatus(false);
     },
 
     loadConversations() {
@@ -286,6 +334,20 @@ function agenticSearchApp() {
         if (healthRes.ok) {
           const health = await healthRes.json();
           this.authRequired = Boolean(health.auth_required);
+          this.adminAuthRequired = Boolean(health.admin_auth_required);
+          this.webUploadEnabled = health.web_upload_enabled !== false;
+          this.maxUploadMb = health.max_upload_mb || 25;
+          if (health.llm_model) {
+            this.llmStatus.model = health.llm_model;
+          }
+          if (health.llm_provider) {
+            this.llmStatus.provider = health.llm_provider;
+          }
+          if (!this.adminAuthRequired) {
+            this.adminUnlocked = true;
+          } else if (this.adminCode) {
+            await this.verifyStoredAdminCode();
+          }
           if (!localStorage.getItem("fts5_profile") && health.default_profile) {
             this.selectedProfile = health.default_profile;
           }
@@ -727,6 +789,458 @@ function agenticSearchApp() {
       this.accessCode = this.accessCodeDraft.trim();
       localStorage.setItem("fts5_access_code", this.accessCode);
       this.closeAuthModal();
+    },
+
+    async checkLlmStatus(forceRefresh = false) {
+      if (this.llmChecking) return;
+      this.llmChecking = true;
+      try {
+        const url = forceRefresh ? "/api/llm/status?refresh=true" : "/api/llm/status";
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          this.llmStatus = {
+            status: data.status || "unreachable",
+            model: data.model || this.llmStatus.model || "",
+            provider: data.provider || this.llmStatus.provider || "",
+            latencyMs: typeof data.latency_ms === "number" ? data.latency_ms : null,
+            detail: data.detail || "",
+            checkedAt: data.checked_at || "",
+          };
+        }
+      } catch {
+        this.llmStatus = {
+          ...this.llmStatus,
+          status: "unreachable",
+          detail: "Не удалось проверить статус LLM.",
+        };
+      } finally {
+        this.llmChecking = false;
+      }
+    },
+
+    llmStatusLabel() {
+      const st = this.llmStatus.status;
+      if (this.llmChecking && st === "checking") return "Проверка...";
+      if (st === "active") {
+        return this.llmStatus.latencyMs !== null
+          ? `Активна · ${Math.round(this.llmStatus.latencyMs)} ms`
+          : "Активна";
+      }
+      if (st === "unconfigured") return "Нет ключа";
+      if (st === "auth_error") return "Ошибка ключа";
+      return "Недоступна";
+    },
+
+    llmDotClass() {
+      const st = this.llmStatus.status;
+      if (st === "active") return "bg-emerald-500";
+      if (st === "checking" || st === "unconfigured") return "bg-amber-400";
+      return "bg-rose-500";
+    },
+
+    adminHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (this.adminCode) {
+        headers["X-Admin-Code"] = this.adminCode;
+      }
+      return headers;
+    },
+
+    async verifyStoredAdminCode() {
+      try {
+        const res = await fetch("/api/admin/verify", {
+          method: "POST",
+          headers: this.adminHeaders(),
+        });
+        this.adminUnlocked = res.ok;
+        if (!res.ok) {
+          this.adminCode = "";
+          sessionStorage.removeItem("fts5_admin_code");
+        }
+      } catch {
+        this.adminUnlocked = false;
+      }
+    },
+
+    async submitAdminLogin() {
+      const code = this.adminCodeDraft.trim();
+      if (!code) {
+        this.adminAuthError = "Введите пароль администратора.";
+        return;
+      }
+      this.adminVerifying = true;
+      this.adminAuthError = "";
+      try {
+        const res = await fetch("/api/admin/verify", {
+          method: "POST",
+          headers: { "X-Admin-Code": code },
+        });
+        if (!res.ok) {
+          if (res.status === 429) {
+            const data = await res.json().catch(() => null);
+            this.adminAuthError = data?.detail || "Слишком много попыток. Попробуйте позже.";
+          } else if (res.status === 403) {
+            this.adminAuthError = "Управление БЗ отключено на сервере.";
+          } else {
+            this.adminAuthError = "Неверный пароль администратора.";
+          }
+          return;
+        }
+        this.adminCode = code;
+        sessionStorage.setItem("fts5_admin_code", code);
+        this.adminCodeDraft = "";
+        this.showAdminCode = false;
+        this.adminUnlocked = true;
+        await this.refreshKbProfileData();
+      } catch (err) {
+        this.adminAuthError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.adminVerifying = false;
+      }
+    },
+
+    logoutAdmin() {
+      this.adminCode = "";
+      this.adminCodeDraft = "";
+      sessionStorage.removeItem("fts5_admin_code");
+      if (this.adminAuthRequired) {
+        this.adminUnlocked = false;
+      }
+      this.kbSources = [];
+      this.skillContent = "";
+    },
+
+    async openKbModal(tab = "files") {
+      if (!this.webUploadEnabled) return;
+      this.kbTab = tab;
+      this.kbProfile = this.selectedProfile || "support";
+      this.kbNewProfileMode = false;
+      this.kbNewProfileInput = "";
+      this.kbUploadError = "";
+      this.skillError = "";
+      this.skillSaved = false;
+      this.kbDeleteConfirm = "";
+
+      const dialog = document.getElementById("kbModal");
+      if (dialog && !dialog.open) dialog.showModal();
+
+      if (!this.adminAuthRequired) {
+        this.adminUnlocked = true;
+      } else if (this.adminCode && !this.adminUnlocked) {
+        await this.verifyStoredAdminCode();
+      }
+
+      if (this.adminAuthRequired && !this.adminUnlocked) {
+        this.showAdminCode = false;
+        this.$nextTick(() => {
+          const input = document.getElementById("adminCodeInput");
+          if (input) input.focus();
+        });
+      }
+
+      if (this.adminUnlocked) {
+        await this.refreshKbProfileData();
+      }
+    },
+
+    closeKbModal() {
+      const dialog = document.getElementById("kbModal");
+      if (dialog && dialog.open) dialog.close();
+    },
+
+    async onKbProfileChange() {
+      this.kbNewProfileMode = false;
+      this.kbImportResults = null;
+      this.kbUploadError = "";
+      this.skillError = "";
+      this.skillSaved = false;
+      this.skillGenStats = "";
+      this.kbDeleteConfirm = "";
+      await this.refreshKbProfileData();
+    },
+
+    startNewKbProfile() {
+      this.kbNewProfileMode = true;
+      this.kbNewProfileInput = "";
+      this.kbImportResults = null;
+      this.kbUploadError = "";
+      this.kbSources = [];
+      this.skillExists = false;
+      this.skillContent = "";
+      this.skillGenStats = "";
+    },
+
+    confirmNewKbProfile() {
+      const clean = this.kbNewProfileInput
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (!clean) {
+        this.kbUploadError = "Введите имя профиля латиницей (a-z, 0-9, -, _).";
+        return;
+      }
+      this.kbProfile = clean;
+      this.kbNewProfileMode = false;
+      this.kbUploadError = "";
+      this.refreshKbProfileData();
+    },
+
+    async refreshKbProfileData() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      await Promise.all([this.loadKbSources(), this.loadProfileSkill()]);
+    },
+
+    handleKbDrop(event) {
+      this.kbDragOver = false;
+      const dropped = Array.from(event.dataTransfer?.files || []);
+      this.appendKbFiles(dropped);
+    },
+
+    handleKbFileInput(event) {
+      const picked = Array.from(event.target?.files || []);
+      this.appendKbFiles(picked);
+      event.target.value = "";
+    },
+
+    appendKbFiles(fileList) {
+      this.kbUploadError = "";
+      const allowed = [".xlsx", ".xlsm", ".csv", ".pdf", ".docx", ".md", ".txt", ".jsonl"];
+      const next = [...this.kbSelectedFiles];
+      for (const file of fileList) {
+        const lower = file.name.toLowerCase();
+        const validExt = allowed.some((ext) => lower.endsWith(ext));
+        if (!validExt) {
+          this.kbUploadError = `Неподдерживаемый формат файла: ${file.name}`;
+          continue;
+        }
+        if (file.size > this.maxUploadMb * 1024 * 1024) {
+          this.kbUploadError = `Файл "${file.name}" превышает лимит ${this.maxUploadMb} МБ.`;
+          continue;
+        }
+        const dup = next.some((f) => f.name === file.name && f.size === file.size);
+        if (!dup) next.push(file);
+      }
+      this.kbSelectedFiles = next;
+    },
+
+    removeKbFile(idx) {
+      this.kbSelectedFiles = this.kbSelectedFiles.filter((_, i) => i !== idx);
+    },
+
+    formatBytes(bytes) {
+      if (!bytes) return "0 B";
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    },
+
+    async uploadKbFiles() {
+      if (this.kbUploading || this.kbSelectedFiles.length === 0) return;
+      if (this.kbNewProfileMode && this.kbNewProfileInput.trim()) {
+        this.confirmNewKbProfile();
+      }
+      const targetProfile = this.kbProfile.trim();
+      if (!/^[a-zA-Z0-9_-]+$/.test(targetProfile)) {
+        this.kbUploadError = "Имя профиля должно состоять из латинских букв, цифр, - или _.";
+        return;
+      }
+
+      this.kbUploading = true;
+      this.kbUploadError = "";
+      this.kbImportResults = null;
+
+      try {
+        const formData = new FormData();
+        for (const file of this.kbSelectedFiles) {
+          formData.append("files", file);
+        }
+        formData.append("overwrite", String(Boolean(this.kbOverwrite)));
+        formData.append("default_category", this.kbDefaultCategory.trim());
+
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(targetProfile)}/import`,
+          {
+            method: "POST",
+            headers: this.adminHeaders(),
+            body: formData,
+          }
+        );
+
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Сессия администратора истекла. Введите пароль снова.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки (HTTP ${res.status})`);
+        }
+
+        const data = await res.json();
+        this.kbImportResults = data;
+        this.kbSelectedFiles = [];
+        this.kbOverwrite = false;
+
+        await Promise.all([this.loadHealthAndProfiles(), this.loadKbSources()]);
+        this.selectedProfile = targetProfile;
+        localStorage.setItem("fts5_profile", targetProfile);
+      } catch (err) {
+        this.kbUploadError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbUploading = false;
+      }
+    },
+
+    async loadKbSources() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      this.kbSourcesLoading = true;
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/sources`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          return;
+        }
+        if (res.ok) {
+          this.kbSources = await res.json();
+        }
+      } catch (err) {
+        console.error("Failed to load sources:", err);
+      } finally {
+        this.kbSourcesLoading = false;
+      }
+    },
+
+    async removeKbSource(sourceFile) {
+      if (this.kbDeleteConfirm !== sourceFile) {
+        this.kbDeleteConfirm = sourceFile;
+        setTimeout(() => {
+          if (this.kbDeleteConfirm === sourceFile) this.kbDeleteConfirm = "";
+        }, 3500);
+        return;
+      }
+      this.kbDeleteConfirm = "";
+      try {
+        const url = `/api/profiles/${encodeURIComponent(this.kbProfile)}/sources?source_file=${encodeURIComponent(sourceFile)}`;
+        const res = await fetch(url, {
+          method: "DELETE",
+          headers: this.adminHeaders(),
+        });
+        if (res.ok) {
+          await Promise.all([this.loadKbSources(), this.loadHealthAndProfiles()]);
+        }
+      } catch (err) {
+        this.kbUploadError = err instanceof Error ? err.message : String(err);
+      }
+    },
+
+    async loadProfileSkill() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      this.skillLoading = true;
+      this.skillError = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          this.skillExists = Boolean(data.exists);
+          this.skillPath = data.path || "";
+          this.skillContent = data.content || "";
+        }
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillLoading = false;
+      }
+    },
+
+    async generateProfileSkillWithAI() {
+      if (this.skillGenerating || !this.kbProfile) return;
+      this.skillGenerating = true;
+      this.skillError = "";
+      this.skillSaved = false;
+      this.skillGenStats = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill/generate`,
+          {
+            method: "POST",
+            headers: this.adminHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ user_notes: this.skillNotes }),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка генерации (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.skillContent = data.content || "";
+        const tok = data.usage?.total_tokens || 0;
+        this.skillGenStats = `Черновик создан по ${data.sampled_docs} док.${tok ? ` · ${tok} tok` : ""}. Проверьте и нажмите «Сохранить».`;
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillGenerating = false;
+      }
+    },
+
+    async saveProfileSkill() {
+      if (this.skillSaving || !this.skillContent.trim() || !this.kbProfile) return;
+      this.skillSaving = true;
+      this.skillError = "";
+      this.skillSaved = false;
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill`,
+          {
+            method: "PUT",
+            headers: this.adminHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ content: this.skillContent }),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка сохранения (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.skillExists = Boolean(data.exists);
+        this.skillPath = data.path || "";
+        this.skillSaved = true;
+        await this.loadHealthAndProfiles();
+        setTimeout(() => {
+          this.skillSaved = false;
+        }, 2500);
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillSaving = false;
+      }
+    },
+
+    useKbProfileInChat() {
+      if (this.kbProfile) {
+        this.selectedProfile = this.kbProfile;
+        localStorage.setItem("fts5_profile", this.selectedProfile);
+        this.resetThreadView();
+      }
+      this.closeKbModal();
     },
   };
 }

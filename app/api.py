@@ -2,37 +2,55 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import secrets
-from collections.abc import AsyncIterator, Iterator
+import tempfile
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
+import httpx
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings, get_settings
 from app.db import (
+    delete_documents_by_source,
     get_connection,
     get_tg_session,
     init_checkpoints_db,
+    list_sources,
     upsert_tg_session,
 )
 from app.graph import AgentRunner
+from app.importer import SUPPORTED_IMPORT_EXTENSIONS, import_file_to_db
 from app.schemas import (
+    BatchImportResponse,
     ChatRequest,
     ChatResponse,
     DocumentRecord,
+    ImportReport,
+    LLMStatusResponse,
     ProfileInfo,
+    SkillDocumentResponse,
+    SkillGenerateRequest,
+    SkillGenerateResponse,
+    SkillUpdateRequest,
+    SourceFileInfo,
     TgSession,
     TgSessionUpdate,
+    TokenUsage,
     TraceEvent,
 )
 from app.search import get_documents
+from app.skill_generator import generate_skill_markdown
 
 _PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
@@ -80,8 +98,12 @@ def _discover_profiles(settings: Settings) -> list[ProfileInfo]:
                 if has_table is None:
                     continue
                 doc_count = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+                has_doc_cats = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_categories'"
+                ).fetchone()
+                cat_table = "document_categories" if has_doc_cats is not None else "documents"
                 cat_rows = conn.execute(
-                    "SELECT DISTINCT category FROM documents ORDER BY category ASC"
+                    f"SELECT DISTINCT category FROM {cat_table} ORDER BY category ASC"
                 ).fetchall()
                 categories = [str(r["category"]) for r in cat_rows]
         except Exception:
@@ -114,17 +136,185 @@ def _check_access_code(settings: Settings, provided: str | None) -> None:
         )
 
 
+_ADMIN_WINDOW_SEC = 300.0
+_ADMIN_MAX_FAILURES = 8
+_LLM_STATUS_TTL_SEC = 60.0
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_admin_access(
+    settings: Settings,
+    provided: str | None,
+    request: Request | None = None,
+    failure_log: dict[str, list[float]] | None = None,
+) -> None:
+    if not settings.enable_web_upload:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Web knowledge base management is disabled.",
+        )
+    expected = settings.admin_access_code.strip()
+    if not expected:
+        return
+
+    now = time.monotonic()
+    ip = _client_ip(request) if request is not None else "unknown"
+    if failure_log is not None:
+        recent = [ts for ts in failure_log.get(ip, []) if now - ts < _ADMIN_WINDOW_SEC]
+        failure_log[ip] = recent
+        if len(recent) >= _ADMIN_MAX_FAILURES:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Слишком много неверных попыток пароля. Повторите через несколько минут.",
+            )
+
+    if not provided or not secrets.compare_digest(provided.strip(), expected):
+        if failure_log is not None:
+            failure_log.setdefault(ip, []).append(now)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный или отсутствующий пароль администратора (X-Admin-Code).",
+        )
+
+    if failure_log is not None and ip in failure_log:
+        failure_log.pop(ip, None)
+
+
+def _is_local_llm(settings: Settings) -> bool:
+    host = urlparse(settings.llm_base_url).hostname or ""
+    return host in {"localhost", "127.0.0.1", "host.docker.internal"}
+
+
+def _probe_llm_status(settings: Settings) -> LLMStatusResponse:
+    provider = urlparse(settings.llm_base_url).netloc or settings.llm_base_url
+    checked_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    api_key = settings.llm_api_key.strip()
+    base_url = settings.llm_base_url.rstrip("/")
+
+    if not api_key and not _is_local_llm(settings):
+        return LLMStatusResponse(
+            status="unconfigured",
+            model=settings.llm_model,
+            provider=provider,
+            latency_ms=None,
+            detail="LLM_API_KEY не задан в переменных окружения.",
+            checked_at=checked_at,
+        )
+
+    headers = {"Authorization": f"Bearer {api_key or 'ollama'}"}
+    started = time.perf_counter()
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.get(f"{base_url}/models", headers=headers)
+            if resp.status_code in (404, 405):
+                resp = client.post(
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": settings.llm_model,
+                        "messages": [{"role": "user", "content": "ok"}],
+                        "max_tokens": 1,
+                    },
+                )
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+        if resp.status_code in (401, 403):
+            return LLMStatusResponse(
+                status="auth_error",
+                model=settings.llm_model,
+                provider=provider,
+                latency_ms=latency_ms,
+                detail=f"Ключ LLM отклонён провайдером (HTTP {resp.status_code}).",
+                checked_at=checked_at,
+            )
+
+        if 200 <= resp.status_code < 300:
+            detail = "Модель активна и готова к работе."
+            try:
+                payload = resp.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(data, list) and data:
+                    model_ids = {
+                        str(item.get("id"))
+                        for item in data
+                        if isinstance(item, dict) and item.get("id")
+                    }
+                    if model_ids and settings.llm_model not in model_ids:
+                        detail = "Шлюз доступен (модель не указана в /models)."
+            except Exception:
+                pass
+            return LLMStatusResponse(
+                status="active",
+                model=settings.llm_model,
+                provider=provider,
+                latency_ms=latency_ms,
+                detail=detail,
+                checked_at=checked_at,
+            )
+
+        return LLMStatusResponse(
+            status="unreachable",
+            model=settings.llm_model,
+            provider=provider,
+            latency_ms=latency_ms,
+            detail=f"Шлюз ответил HTTP {resp.status_code}.",
+            checked_at=checked_at,
+        )
+    except httpx.TimeoutException:
+        return LLMStatusResponse(
+            status="unreachable",
+            model=settings.llm_model,
+            provider=provider,
+            latency_ms=None,
+            detail="Таймаут подключения к LLM-шлюзу (> 5 с).",
+            checked_at=checked_at,
+        )
+    except Exception as exc:
+        return LLMStatusResponse(
+            status="unreachable",
+            model=settings.llm_model,
+            provider=provider,
+            latency_ms=None,
+            detail=f"Ошибка сети: {type(exc).__name__}.",
+            checked_at=checked_at,
+        )
+
+
+def _resolve_skill_file_path(settings: Settings, profile: str) -> Path:
+    qa_path = settings.skills_dir / f"{profile}-qa" / "SKILL.md"
+    plain_path = settings.skills_dir / profile / "SKILL.md"
+    if qa_path.exists():
+        return qa_path
+    if plain_path.exists():
+        return plain_path
+    return qa_path
+
+
+SkillGeneratorFn = Callable[[Settings, str, Path, str], tuple[str, int, TokenUsage]]
+LLMHealthFn = Callable[[Settings], LLMStatusResponse]
+
+
 def create_app(
     settings: Settings | None = None,
     runner: AgentRunner | None = None,
     static_dir: Path | None = None,
     evals_latest_path: Path | None = None,
+    skill_generator_fn: SkillGeneratorFn | None = None,
+    llm_health_fn: LLMHealthFn | None = None,
 ) -> FastAPI:
     """Create configured FastAPI instance with REST/SSE routes and static Web UI."""
     app_settings = settings or get_settings()
     resolved_static = static_dir or Path("static")
     resolved_evals = evals_latest_path or Path("evals/results/latest.json")
     owns_runner = runner is None
+    admin_failures: dict[str, list[float]] = {}
+    llm_cache: dict[str, Any] = {"ts": 0.0, "value": None}
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
@@ -166,7 +356,31 @@ def create_app(
             "default_profile": app_settings.default_profile,
             "profiles": [p.id for p in profiles],
             "auth_required": bool(app_settings.web_access_code.strip()),
+            "admin_auth_required": bool(app_settings.admin_access_code.strip()),
+            "web_upload_enabled": bool(app_settings.enable_web_upload),
+            "max_upload_mb": app_settings.max_upload_mb,
+            "llm_model": app_settings.llm_model,
+            "llm_provider": urlparse(app_settings.llm_base_url).netloc or app_settings.llm_base_url,
+            "llm_configured": bool(
+                app_settings.llm_api_key.strip() or _is_local_llm(app_settings)
+            ),
         }
+
+    @fastapi_app.get("/api/llm/status", response_model=LLMStatusResponse)
+    async def get_llm_status(refresh: bool = False) -> LLMStatusResponse:
+        now = time.monotonic()
+        cached_val = llm_cache.get("value")
+        if (
+            not refresh
+            and isinstance(cached_val, LLMStatusResponse)
+            and (now - float(llm_cache.get("ts", 0.0))) < _LLM_STATUS_TTL_SEC
+        ):
+            return cached_val
+        probe = llm_health_fn or _probe_llm_status
+        result = await run_in_threadpool(probe, app_settings)
+        llm_cache["ts"] = time.monotonic()
+        llm_cache["value"] = result
+        return result
 
     @fastapi_app.get("/api/profiles", response_model=list[ProfileInfo])
     def list_profiles() -> list[ProfileInfo]:
@@ -285,6 +499,198 @@ def create_app(
                 active_thread_id=payload.active_thread_id,
                 profile=safe_profile,
             )
+
+    @fastapi_app.post("/api/admin/verify")
+    def admin_verify(
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> dict[str, bool]:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        return {"ok": True}
+
+    @fastapi_app.post("/api/profiles/{profile}/import", response_model=BatchImportResponse)
+    async def import_profile_files(
+        profile: str,
+        request: Request,
+        files: Annotated[list[UploadFile], File(...)],
+        overwrite: Annotated[bool, Form()] = False,
+        default_category: Annotated[str, Form()] = "",
+        x_admin_code: str | None = Header(default=None),
+    ) -> BatchImportResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        if not files:
+            raise HTTPException(status_code=400, detail="No files provided for upload.")
+
+        max_bytes = app_settings.max_upload_mb * 1024 * 1024
+        db_path = app_settings.profile_db_path(safe_profile)
+        reports: list[ImportReport] = []
+        cat_arg = default_category.strip() or None
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            for idx, upload in enumerate(files):
+                original_name = Path(upload.filename or f"upload_{idx}.txt").name
+                suffix = Path(original_name).suffix.lower()
+                if suffix not in SUPPORTED_IMPORT_EXTENSIONS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Unsupported file format '{original_name}'. "
+                            f"Supported: {', '.join(sorted(SUPPORTED_IMPORT_EXTENSIONS))}"
+                        ),
+                    )
+                content = await upload.read()
+                if len(content) > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=(
+                            f"File '{original_name}' exceeds {app_settings.max_upload_mb} MB limit."
+                        ),
+                    )
+                temp_path = tmp_root / f"{idx:03d}{suffix}"
+                temp_path.write_bytes(content)
+
+                # Reset profile database only once on the first file if overwrite=True.
+                file_overwrite = bool(overwrite and idx == 0)
+                report = await run_in_threadpool(
+                    import_file_to_db,
+                    temp_path,
+                    db_path,
+                    overwrite=file_overwrite,
+                    default_category=cat_arg,
+                    source_name=original_name,
+                )
+                reports.append(report)
+
+        with get_connection(db_path) as conn:
+            total_in_db = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+
+        return BatchImportResponse(
+            profile=safe_profile,
+            total_in_db=total_in_db,
+            files=reports,
+        )
+
+    @fastapi_app.get("/api/profiles/{profile}/sources", response_model=list[SourceFileInfo])
+    def get_profile_sources(
+        profile: str,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> list[SourceFileInfo]:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            return []
+        with get_connection(db_path) as conn:
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'"
+            ).fetchone()
+            if has_table is None:
+                return []
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(documents)").fetchall()
+            }
+            if "source_file" not in cols:
+                return []
+            return list_sources(conn)
+
+    @fastapi_app.delete("/api/profiles/{profile}/sources")
+    def remove_profile_source(
+        profile: str,
+        source_file: str,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> dict[str, int]:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            raise HTTPException(status_code=404, detail=f"Profile '{safe_profile}' not found.")
+        with get_connection(db_path) as conn:
+            deleted = delete_documents_by_source(conn, source_file)
+            total_in_db = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+        return {"deleted": deleted, "total_in_db": total_in_db}
+
+    @fastapi_app.get("/api/profiles/{profile}/skill", response_model=SkillDocumentResponse)
+    def read_profile_skill(
+        profile: str,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> SkillDocumentResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        skill_file = _resolve_skill_file_path(app_settings, safe_profile)
+        exists = skill_file.exists()
+        content = skill_file.read_text(encoding="utf-8") if exists else ""
+        return SkillDocumentResponse(
+            profile=safe_profile,
+            exists=exists,
+            path=str(skill_file.as_posix()),
+            content=content,
+        )
+
+    @fastapi_app.put("/api/profiles/{profile}/skill", response_model=SkillDocumentResponse)
+    def save_profile_skill(
+        profile: str,
+        payload: SkillUpdateRequest,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> SkillDocumentResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        skill_file = _resolve_skill_file_path(app_settings, safe_profile)
+        resolved_root = app_settings.skills_dir.resolve()
+        resolved_target = skill_file.resolve()
+        if resolved_root not in resolved_target.parents:
+            raise HTTPException(status_code=400, detail="Invalid skill path.")
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        normalized_content = payload.content.rstrip() + "\n"
+        skill_file.write_text(normalized_content, encoding="utf-8")
+        return SkillDocumentResponse(
+            profile=safe_profile,
+            exists=True,
+            path=str(skill_file.as_posix()),
+            content=normalized_content,
+        )
+
+    @fastapi_app.post(
+        "/api/profiles/{profile}/skill/generate",
+        response_model=SkillGenerateResponse,
+    )
+    async def generate_profile_skill(
+        profile: str,
+        payload: SkillGenerateRequest,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> SkillGenerateResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Сначала загрузите файлы в профиль '{safe_profile}'.",
+            )
+        generator = skill_generator_fn or generate_skill_markdown
+        try:
+            content, sampled_docs, usage = await run_in_threadpool(
+                generator,
+                app_settings,
+                safe_profile,
+                db_path,
+                payload.user_notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return SkillGenerateResponse(
+            profile=safe_profile,
+            content=content,
+            sampled_docs=sampled_docs,
+            usage=usage,
+        )
 
     return fastapi_app
 
