@@ -53,32 +53,37 @@ fts5-agentic-search/
   README.md                     # Портфельная витрина и навигация
   LICENSE                       # Лицензия MIT
   pyproject.toml                # Зависимости, ruff / pytest настройки
-  Dockerfile                    # Образ для сервисов api и bot
-  compose.yml                   # Docker Compose: api + bot, тома ./data и ./skills
+  Dockerfile                    # Образ для сервисов api и bot (python:3.12-slim + uv)
+  compose.yml                   # Docker Compose: api + опциональный bot, тома /app/data и /app/skills
+  .dockerignore                 # Исключения Docker-контекста
   .env.example                  # Шаблон переменных окружения
   app/
     __init__.py
-    config.py                   # Settings (pydantic-settings, опциональный .env)
-    db.py                       # Подключения sqlite3 (WAL, busy_timeout), DDL, триггеры, tg_sessions
-    search.py                   # Лемматизация pymorphy3, санитизация MATCH, 3 инструмента поиска
-    importer.py                 # Импорт единого .xlsx-файла и legacy SQLite qa_pairs
-    schemas.py                  # Pydantic v2 модели: API, SSE-события, документы, чат, Eval
+    config.py                   # Settings (pydantic-settings, опциональный .env) и OpenCode-заголовки
+    db.py                       # Подключения sqlite3 (WAL, busy_timeout), DDL, document_categories, tg_sessions
+    search.py                   # Лемматизация pymorphy3, RRF, санитизация MATCH, 3 инструмента поиска
+    importer.py                 # Импорт .xlsx/.xlsm, .csv, .pdf, .docx, .md/.txt, .jsonl и legacy DB
+    schemas.py                  # Pydantic v2 модели: API, SSE-события, документы, чат, админка, Eval
+    skill_generator.py          # Сэмплирование корпуса и ИИ-генерация SKILL.md
     graph.py                    # LangGraph StateGraph, SqliteSaver, узлы маршрутизации и верификации
-    api.py                      # FastAPI: REST + SSE-стриминг трассировки, раздача static/
+    api.py                      # FastAPI: REST + SSE, /api/llm/status, админ-API БЗ, раздача static/
     bot.py                      # aiogram 3.x: allowlist, статусные сообщения, смена базы и треда
   scripts/
-    seed_support_db.py          # Загрузка .xlsx / .jsonl / legacy DB или 500 демо-документов
+    docker_entrypoint.py        # Сидинг встроенных скиллов в /app/skills + запуск Uvicorn
+    seed_support_db.py          # Загрузка поддерживаемых форматов или 500 демо-документов
     baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
-  tests/                        # Модульные тесты pytest (БД, поиск, импортер, LangGraph, API, бот)
+  tests/                        # Модульные тесты pytest (БД, RRF, импортер, LangGraph, API, бот)
   skills/
     support-qa/SKILL.md         # Скилл для базового профиля (скрипты поддержки)
-    domain2-qa/SKILL.md         # Скилл для второго профиля (проверка переносимости)
+    sadd-qa/SKILL.md            # Скилл для второго профиля (скрипты САДД / ДЕЛО-Web)
   evals/
-    golden_dataset.json         # Набор из 30–50 сложных тестовых сценариев
-    run.py                      # Прогон Baseline vs Agentic Search и сохранение отчёта
+    golden_dataset.json         # Набор из 30–50 сложных тестовых сценариев (далее)
+    run.py                      # Прогон Baseline vs Agentic Search и сохранение отчёта (далее)
   static/
-    index.html                  # Двухколоночный Web UI (чат + Search Trace + вкладка Eval-табло)
-    vendor/                     # Локальные бандлы Alpine.js и Tailwind CSS (без CDN)
+    index.html                  # Web UI: история диалогов, чат, Search Trace, Инспектор, Управление БЗ, Eval
+    app.js                      # Клиентская логика (SSE, localStorage-история, модалки БЗ, LLM-статус)
+    styles.css                  # Стили и темы Web UI
+    vendor/                     # Локальные Alpine.js, Tailwind CSS и шрифты Inter / JetBrains Mono (без CDN)
   data/                         # Базы SQLite (*.db), не отслеживаются в Git
   docs/
     architecture.md             # Подробная архитектурная спецификация
@@ -86,11 +91,12 @@ fts5-agentic-search/
 ```
 
 ### Границы ответственности модулей
-- `app/db.py`: управляет двумя типами SQLite-файлов — `data/<profile>.db` (таблицы `documents`, `documents_fts`, `documents_trigram`, триггеры синхронизации) и `data/checkpoints.db` (таблицы `SqliteSaver` и `tg_sessions`). Включает `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`.
-- `app/search.py`: инкапсулирует токенизацию и лемматизацию (`pymorphy3`), санитизацию поисковых строк и три инструмента (`search_fts5`, `list_catalog`, `get_documents`). Никакого LLM-кода внутри `search.py` быть не должно.
+- `app/db.py`: управляет двумя типами SQLite-файлов — `data/<profile>.db` (таблицы `documents`, `document_categories`, `documents_fts`, `documents_trigram`, триггеры синхронизации) и `data/checkpoints.db` (таблицы `SqliteSaver` и `tg_sessions`). Включает `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `PRAGMA foreign_keys=ON;`.
+- `app/search.py`: инкапсулирует токенизацию и лемматизацию (`pymorphy3`), санитизацию поисковых строк, RRF-слияние и три инструмента (`search_fts5`, `list_catalog`, `get_documents`). Никакого LLM-кода внутри `search.py` быть не должно.
 - `app/schemas.py`: единый источник истины для контрактов обмена между `graph.py`, `api.py`, `bot.py` и `evals/run.py` (`Pydantic v2`).
-- `app/graph.py`: определяет `AgentState` и компилирует `StateGraph` с `SqliteSaver`. Читает `skills/<profile>/SKILL.md` в узле `load_skill`, кэширует открытые тексты в `loaded_docs`, контролирует лимит шагов и формирует структурированный результат (`ANSWER` / `NOT_FOUND`).
-- `app/api.py`: маршруты FastAPI (`GET /api/profiles`, `POST /api/chat`, `POST /api/chat/stream`, `GET /api/documents/{profile}/{doc_id}`, `GET /api/evals/latest`, `GET /health`), CORS/auth при необходимости, раздача `static/`.
+- `app/skill_generator.py`: сэмплирует документы профиля и формирует черновик `SKILL.md` через настроенную LLM.
+- `app/graph.py`: определяет `AgentState` и компилирует `StateGraph` с `SqliteSaver`. Читает `skills/<profile>-qa/SKILL.md` (или `skills/<profile>/SKILL.md`) в узле `load_skill`, кэширует открытые тексты в `loaded_docs`, контролирует лимит шагов и формирует структурированный результат (`ANSWER` / `NOT_FOUND`).
+- `app/api.py`: маршруты FastAPI (`GET /`, `GET /health`, `GET /api/llm/status`, `GET /api/profiles`, `POST /api/chat`, `POST /api/chat/stream`, `GET /api/documents/{profile}/{doc_id}`, `GET /api/evals/latest`, `GET/PUT /api/tg/session/{user_id}` и админские `/api/admin/verify`, `/api/profiles/{profile}/import|sources|skill|skill/generate`), раздача `static/`.
 - `app/bot.py`: long polling на `aiogram 3.x`, проверка `telegram_user_id` по `allowlist`, хранение `active_thread_id` и `profile` через API/SQLite (`tg_sessions`), редактирование одного статусного сообщения по SSE-событиям (`🔍 Ищу...` -> `📄 Читаю #142...`), кнопки `🔄 Новый вопрос` (`/new`) и `📚 Сменить базу`.
 
 ---
@@ -105,7 +111,7 @@ fts5-agentic-search/
 
 ### Безопасность и корректность SQLite FTS5
 - **Санитизация пользовательских запросов обязательна:** любая строка до попадания в `... MATCH ?` должна очищаться от синтаксических операторов FTS5 (`"`, `*`, `:`, `^`, `(`, `)`, `-`, `+`, `{`, `}`) и зарезервированных ключевых слов (`AND`, `OR`, `NOT`, `NEAR`). Это исключает `sqlite3.OperationalError: fts5: syntax error` и инъекции выражений.
-- **Единая лемматизация при записи и поиске:** поля `title_lemma`, `tags_lemma`, `body_lemma` в таблице `documents` заполняются на стороне Python через `pymorphy3` при импорте/обновлении записи; поисковые токены прогоняются через ту же функцию нормализации. SQL-триггеры синхронизируют предвычисленные леммы в `documents_fts` без зависимости от Python UDF.
+- **Единая лемматизация при записи и поиске:** поля `title_lemma`, `tags_lemma`, `category_lemma`, `body_lemma` в таблице `documents` заполняются на стороне Python через `pymorphy3` при импорте/обновлении записи; поисковые токены прогоняются через ту же функцию нормализации. SQL-триггеры синхронизируют предвычисленные леммы в `documents_fts` без зависимости от Python UDF.
 - **Запасной путь для опечаток:** при нулевом или слишком слабом результате `documents_fts` инструмент `search_fts5` выполняет fallback-поиск по виртуальной таблице `documents_trigram` (`tokenize='trigram'`).
 - **Атомарное управление контекстом:** в `search_fts5` возвращать только `id`, `title`, `category` и короткий `snippet`. Полный текст (`body`) отдаётся исключительно через `get_documents(doc_ids)` для 1–3 отобранных документов.
 
@@ -113,14 +119,15 @@ fts5-agentic-search/
 
 ## 5. План поэтапной разработки MVP (2 недели)
 
-1. **[Готово] Дни 1–3 — Слой SQLite FTS5:** `app/config.py`, `app/db.py`, `app/search.py`, `app/importer.py`, `scripts/seed_support_db.py`, замер baseline-поиска (`Raw FTS5`: `80.0%` Recall@3).
-2. **[Готово] Дни 4–6 — Ядро LangGraph + Skill:** `app/schemas.py`, `app/graph.py`, `SqliteSaver`, `loaded_docs`, `Route & Rewrite`, цикл до 3 шагов, проверка условий/конфликтов, `NOT_FOUND`, обновление `skills/support-qa/SKILL.md`.
-3. **[Готово] Дни 7–10 — FastAPI, Web UI и Telegram-бот:** `app/api.py` (REST + SSE), `static/index.html` + `static/styles.css` (Web UI в стиле AgenticUI, Search Trace, инспектор документов, «Новый вопрос»), `app/bot.py` (`aiogram 3.x`, `allowlist`, HTTP/SSE-клиент).
-4. **[Далее] Дни 11–14 — Golden Eval, 2-й домен и деплой:** `evals/golden_dataset.json` (30–50 кейсов), `evals/run.py`, подключение 2-й базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и деплой через Coolify + Hermes + `bws`.
+1. **[Готово] Дни 1–3 — Слой SQLite FTS5:** `app/config.py`, `app/db.py`, `app/search.py` (4-колоночный BM25 + RRF), `app/importer.py` (`.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl`), `scripts/seed_support_db.py`, baseline-замер (`80.0%` Recall@3).
+2. **[Готово] Дни 4–6 — Ядро LangGraph + Skill:** `app/schemas.py`, `app/graph.py`, `SqliteSaver`, `loaded_docs`, `Route & Rewrite`, мягкий поиск по категориям, цикл до 3 шагов, fast-path `read_and_verify`, `NOT_FOUND`, `skills/support-qa/SKILL.md`.
+3. **[Готово] Дни 7–10 — FastAPI, Web UI, Менеджер БЗ и Telegram-бот:** `app/api.py`, `app/skill_generator.py`, Web UI (`static/index.html`, `static/app.js`, `static/styles.css`, история диалогов, Search Trace, LLM-статус, защищённая загрузка БЗ и редактор/ИИ-генератор `SKILL.md`) и `app/bot.py` (`aiogram 3.x`).
+4. **[Готово] 2-й домен и деплой:** `skills/sadd-qa/SKILL.md`, `Dockerfile`, `compose.yml`, `.dockerignore`, `scripts/docker_entrypoint.py`, деплой в Coolify с автодеплоем по `push` в `main` и секретами из `bws`.
+5. **[Далее] Golden Eval:** `evals/golden_dataset.json` (30–50 кейсов) и `evals/run.py` (сравнительный прогон Baseline vs Agentic Search).
 
 ---
 
-## 6. Целевые команды (после сборки кода MVP)
+## 6. Целевые команды
 
 ```bash
 # Установка зависимостей и локальный запуск API
@@ -130,13 +137,13 @@ uv run uvicorn app.api:app --reload --port 8000
 # Запуск Telegram-бота (отдельный процесс)
 uv run python -m app.bot
 
-# Прогон Golden Eval
-uv run python -m evals.run --profile support --dataset evals/golden_dataset.json
-
 # Линтер и тесты
 uv run ruff check .
 uv run pytest
 
-# Запуск полного стека через Docker Compose
+# Запуск API + Web UI через Docker Compose
 docker compose up --build -d
+
+# Запуск полного стека (включая Telegram-бота)
+docker compose --profile bot up --build -d
 ```

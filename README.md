@@ -11,7 +11,7 @@
 
 <div align="center">
 
-![Status](https://img.shields.io/badge/Status-Architecture_%2F_WIP-orange?style=for-the-badge)
+![Status](https://img.shields.io/badge/Status-MVP_Ready-brightgreen?style=for-the-badge)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5_%2B_BM25-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-Multi--turn-1C3C3C?style=for-the-badge)
@@ -25,8 +25,8 @@
 ---
 
 > [!IMPORTANT]
-> **Статус проекта — MVP Interface Ready (Этапы 0–3 готовы).**
-> Реализованы и протестированы слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + `.xlsx`-импортер), многошаговое ядро **LangGraph** (`SqliteSaver`, `loaded_docs`), единый **FastAPI** (REST + SSE), статический **Web UI** в стиле AgenticUI и тонкий **Telegram-бот** на `aiogram 3.x`. Финальный шаг — **Дни 11–14** (Golden Eval, 2-й домен и Docker Compose деплой).
+> **Статус проекта — MVP Ready (деплой и боевая эксплуатация).**
+> Реализованы и протестированы слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + **RRF** + мультикатегории), мультиисточниковый импортер (`.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl`), ускоренное ядро **LangGraph** (`SqliteSaver`, `loaded_docs`, fast-path верификация, `x-opencode-session`), **FastAPI** (REST + SSE + `/api/llm/status`), **Web UI** с историей диалогов, трассировкой поиска и защищённым менеджером БЗ + ИИ-генератором `SKILL.md`, тонкий **Telegram-бот** на `aiogram 3.x`, два доменных профиля (`support-qa`, `sadd-qa`) и Docker/Coolify-конфигурация. Остаётся собрать и прогнать расширенный **Golden Eval** (`evals/golden_dataset.json`, `evals/run.py`).
 
 <details>
   <summary>Содержание</summary>
@@ -35,8 +35,8 @@
     <li><a href="#ключевые-возможности">Ключевые возможности</a></li>
     <li><a href="#архитектура">Архитектура</a></li>
     <li><a href="#технологический-стек">Технологический стек</a></li>
-    <li><a href="#целевая-структура-репозитория">Целевая структура репозитория</a></li>
-    <li><a href="#быстрый-старт-целевой-контур-mvp">Быстрый старт (целевой контур MVP)</a></li>
+    <li><a href="#структура-репозитория">Структура репозитория</a></li>
+    <li><a href="#быстрый-старт">Быстрый старт</a></li>
     <li><a href="#golden-eval">Golden Eval</a></li>
     <li><a href="#дорожная-карта-mvp">Дорожная карта MVP</a></li>
     <li><a href="#лицензия">Лицензия</a></li>
@@ -66,12 +66,12 @@
 
 ## Ключевые возможности
 
-- **Умный SQLite FTS5 в одном файле (`knowledge.db`):** русская лемматизация через `pymorphy3`, запасной индекс `trigram` от опечаток, настроенные веса BM25 (`title = 10.0`, `tags = 5.0`, `body = 1.0`), санитизация спецсимволов запроса и атомарная синхронизация SQL-триггерами.
-- **Multi-turn LangGraph (`SqliteSaver`):** история диалога, кэш уже открытых документов (`loaded_docs`) и список проверенных запросов (`tried_queries`) сохраняются по `thread_id`. На уточняющие вопросы (*«А если прошло больше 20 дней?»*) агент отвечает мгновенно из `loaded_docs` или разворачивает их в самостоятельный запрос.
-- **Жёсткий бюджет и защита от циклов:** максимум `3` поисковых шага на одно сообщение пользователя, запрет повторных запросов.
-- **Проверка условий и противоречий:** агент дочитывает `1–3` полных документа, сверяет числовые пороги/отрицания и явно подсвечивает конфликт, если два документа противоречат друг другу.
-- **Строгий честный отказ (`Abstention`):** при отсутствии данных в базе знаний возвращается `NOT_FOUND` со списком выполненных запросов — LLM не додумывает регламенты.
-- **Два тонких клиента поверх одного ядра FastAPI:** статический **Web UI** (чат + живая трассировка поиска через SSE + вкладка **«Eval-табло»**) и приватный **Telegram-бот** на `aiogram 3.x` с `allowlist`.
+- **Умный SQLite FTS5 в одном файле (`<profile>.db`):** русская лемматизация через `pymorphy3`, запасной индекс `trigram` от опечаток, 4-колоночные веса BM25 (`title = 10.0`, `tags = 6.0`, `category = 2.0`, `body = 1.0`), **RRF (Reciprocal Rank Fusion)** между подзапросами, связующая таблица мультикатегорий `document_categories`, отслеживание источников `source_file` и атомарная синхронизация SQL-триггерами.
+- **Мультиформатный импорт и управление БЗ через Web UI / CLI:** загрузка `.xlsx` / `.xlsm`, `.csv`, `.pdf` (`pypdf`), `.docx` (`python-docx`), `.md` / `.txt` и `.jsonl` через окно **«Управление БЗ»** (Drag & Drop, защита паролем `ADMIN_ACCESS_CODE` с rate limit, удаление отдельных файлов-источников, редактор и **ИИ-автогенерация `SKILL.md`** по сэмплу базы).
+- **Multi-turn LangGraph (`SqliteSaver`):** история диалога и кэш уже открытых документов (`loaded_docs`) сохраняются по `thread_id` (при этом `tried_queries` сбрасывается на каждый новый вопрос). Мягкий поиск по категории с глобальным фолбэком гарантирует, что релевантные документы из соседних рубрик не теряются.
+- **Жёсткий бюджет и ускоренный fast-path:** максимум `3` поисковых шага на сообщение, приоритетный показ свежих кандидатов, объединённый шаг верификации и формирования ответа (`read_and_verify`), а также проброс `x-opencode-session` по `thread_id` для шлюза OpenCode Go.
+- **Проверка условий и честный отказ (`Abstention`):** агент читает `1–3` полных документа, сверяет числовые пороги/отрицания/конфликты, а при отсутствии данных возвращает `NOT_FOUND` со списком `tried_queries`.
+- **Два тонких клиента поверх одного FastAPI:** статический **Web UI** (история диалогов в `localStorage`, инспектор **Search Trace**, инспектор документов `[#id]`, живой индикатор статуса и латентности LLM `/api/llm/status`, вкладка **«Eval-табло»**) и приватный **Telegram-бот** на `aiogram 3.x` с `allowlist`.
 
 ---
 
@@ -123,7 +123,7 @@ flowchart TD
 
 ---
 
-## Целевая структура репозитория
+## Структура репозитория
 
 ```text
 fts5-agentic-search/
@@ -134,43 +134,44 @@ fts5-agentic-search/
     architecture.md             # SQL DDL, инструменты, LangGraph, API-контракты
     evals.md                    # Методология Golden Eval и критерий sqlite-vec
   skills/
-    support-qa/SKILL.md         # Доменный профиль 1: скрипты поддержки
-    domain2-qa/SKILL.md         # Доменный профиль 2: проверка переноса без правок кода (план)
+    support-qa/SKILL.md         # Доменный профиль 1: служба поддержки
+    sadd-qa/SKILL.md            # Доменный профиль 2: скрипты САДД / ДЕЛО-Web
   app/
-    config.py                   # Настройки окружения (pydantic-settings, опциональный .env)
-    db.py                       # Подключения sqlite3 (WAL), триггеры FTS5/trigram, tg_sessions
-    search.py                   # Лемматизация pymorphy3, санитизация MATCH, 3 инструмента поиска
-    importer.py                 # Импорт единого .xlsx-файла и перенос legacy qa_pairs SQLite
-    schemas.py                  # Pydantic v2 контракты данных, трассировки и чата
-    graph.py                    # Ядро LangGraph StateGraph, SqliteSaver, loaded_docs, SKILL.md
-    api.py                      # FastAPI: REST + SSE-стриминг трассировки + tg_sessions
+    config.py                   # Настройки окружения и build_llm_extra_headers
+    db.py                       # Подключения sqlite3 (WAL), document_categories, триггеры, tg_sessions
+    search.py                   # Лемматизация pymorphy3, RRF, санитизация MATCH, 3 инструмента поиска
+    importer.py                 # Импорт .xlsx/.xlsm, .csv, .pdf, .docx, .md/.txt, .jsonl и legacy DB
+    schemas.py                  # Pydantic v2 контракты данных, трассировки, чата и админки
+    skill_generator.py          # Сэмплирование корпуса и ИИ-генерация SKILL.md
+    graph.py                    # Ядро LangGraph StateGraph, SqliteSaver, loaded_docs, fast-path
+    api.py                      # FastAPI: REST + SSE, /api/llm/status, админка БЗ и tg_session
     bot.py                      # Telegram-бот aiogram 3.x (allowlist, статусы, смена базы)
   scripts/
-    seed_support_db.py          # Загрузчик .xlsx / .jsonl / legacy DB / демо-генератор 500 док.
+    docker_entrypoint.py        # Старт контейнера: сидинг встроенных скиллов в /app/skills + Uvicorn
+    seed_support_db.py          # CLI-импорт всех поддерживаемых форматов / демо-генератор 500 док.
     baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
-  tests/                        # Модульные тесты БД, поиска, импортера, графа, API и бота
-  evals/                        # Golden Dataset (30–50 кейсов) и раннер оценки (план — Дни 11–14)
+  tests/                        # Модульные тесты pytest (БД, RRF, импортёр, граф, API и бот)
+  evals/                        # Golden Dataset и раннер оценки Baseline vs Agentic (в работе)
   static/
-    index.html                  # Web UI в стиле AgenticUI (чат + Search Trace + Eval-табло)
-    styles.css                  # Стилизация тем, citation pills и нативного <dialog>
-    vendor/                     # Локальные бандлы Alpine.js и Tailwind CSS (без CDN)
+    index.html                  # Web UI (история, чат, Search Trace, Инспектор, Управление БЗ, Eval)
+    app.js                      # Клиентская логика: SSE, localStorage-треды, модалки БЗ и LLM-статус
+    styles.css                  # Стилизация тем, citation pills и диалогов
+    vendor/                     # Локальные Alpine.js, Tailwind CSS и шрифты Inter / JetBrains Mono
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
-  pyproject.toml                # Зависимости, настройки ruff и pytest
-  Dockerfile                    # (план — Дни 11–14)
-  compose.yml                   # (план — Дни 11–14)
+  .dockerignore                 # Исключения Docker-контекста (.venv, .env, data/, *.db)
+  pyproject.toml                # Зависимости (uv), настройки ruff и pytest
+  Dockerfile                    # Образ python:3.12-slim + uv + healthcheck
+  compose.yml                   # Сервис api + опциональный bot (profile bot), тома /app/data и /app/skills
 ```
 
 ---
 
-## Быстрый старт (целевой контур MVP)
+## Быстрый старт
 
-> [!NOTE]
-> Секция описывает целевые команды запуска и настройку переменных окружения для самостоятельного развёртывания (self-host) после завершения сборки кода MVP. Сейчас в репозитории готовы документация, [.env.example](.env.example) и шаблон доменного скилла.
+### 1. Подготовка окружения (`.env`, опционально)
 
-### 1. Подготовка окружения (`.env`)
-
-Клонируйте репозиторий и создайте локальный `.env` из шаблона:
+Клонируйте репозиторий и создайте локальный `.env` из шаблона (в Coolify / PaaS файл `.env` не нужен — переменные передаются напрямую через окружение):
 
 ```bash
 git clone https://github.com/laser54/fts5-agentic-search.git
@@ -199,39 +200,41 @@ cp .env.example .env
 
 ### 2. Запуск через Docker Compose
 
-- **Полный стек (API + Web UI + Telegram-бот):**
+- **Только API + Web UI (по умолчанию, `TELEGRAM_BOT_TOKEN` не требуется):**
 
 ```bash
 docker compose up --build -d
 ```
 
-- **Только API + Web UI (без Telegram-бота):**
+- **Полный стек (API + Web UI + Telegram-бот):**
 
 ```bash
-docker compose up --build -d api
+docker compose --profile bot up --build -d
 ```
 
 После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`.
 
-### 3. Локальный запуск для разработки и прогон Golden Eval
+### 3. Локальный запуск для разработки, проверки и тестов
 
 ```bash
 uv sync
 uv run uvicorn app.api:app --reload --port 8000
-uv run python -m evals.run --profile support --dataset evals/golden_dataset.json
+uv run ruff check . && uv run pytest
 ```
 
 ### 4. Подключение собственной базы знаний
 
-Перенос системы на свой домен выполняется без изменения Python-кода:
-1. Основной формат загрузки — **один Excel-файл (`.xlsx`)**, где каждая строка первого листа содержит скрипт Q&A (колонки `question` / `answer`, а также опциональные `language`, `category`, `tags`):
+Перенос системы на свой домен выполняется без изменения Python-кода одним из двух способов:
+
+1. **Через Web UI («Управление БЗ»):** нажмите иконку базы знаний в шапке (при заданном `ADMIN_ACCESS_CODE` откроется форма входа), выберите существующий или создайте новый профиль, перетащите один или несколько файлов (`.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl`), а на соседней вкладке отредактируйте или **сгенерируйте `SKILL.md` с помощью ИИ**.
+2. **Через CLI:**
 
 ```bash
-uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile support --overwrite
+uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile sadd --overwrite
 ```
 
-2. Создайте или адаптируйте файл правил `skills/<my_domain>/SKILL.md` по образцу [skills/support-qa/SKILL.md](skills/support-qa/SKILL.md) (категории, словарь сленга, пороги и исключения).
-3. Укажите `DEFAULT_PROFILE=<my_domain>` в `.env` (или выберите профиль в списке Web UI / Telegram-бота). Для быстрой демонстрации без своего Excel можно запустить `uv run python scripts/seed_support_db.py --overwrite` — скрипт сгенерирует 500 синтетических регламентов.
+- Создайте или адаптируйте файл правил `skills/<my_domain>-qa/SKILL.md` по образцу [skills/support-qa/SKILL.md](skills/support-qa/SKILL.md) или [skills/sadd-qa/SKILL.md](skills/sadd-qa/SKILL.md).
+- Укажите `DEFAULT_PROFILE=<my_domain>` в `.env` (или выберите профиль в списке Web UI / Telegram-бота). Для быстрой демонстрации без своих файлов запустите `uv run python scripts/seed_support_db.py --overwrite` — скрипт сгенерирует 500 синтетических регламентов.
 
 > [!TIP]
 > **Деплой через Coolify и внешние менеджеры секретов:** `compose.yml` проектируется так, чтобы не требовать наличия файла `.env` на диске сервера — все переменные могут передаваться напрямую из среды PaaS (Coolify) и менеджера секретов (например, Bitwarden Secrets Manager `bws`). Подробнее о продакшен-контуре — в [docs/architecture.md](docs/architecture.md#7-деплой-и-конфигурация).
@@ -253,11 +256,12 @@ uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile 
 
 ## Дорожная карта MVP
 
-- [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблон доменного скилла ([skills/support-qa/SKILL.md](skills/support-qa/SKILL.md)).
-- [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), импортёр единого `.xlsx` и baseline-замер (`80.0%` Recall@3, `p50 = 4.97 ms`).
-- [x] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, узел `Route & Rewrite`, цикл поиска до 3 шагов, проверка конфликтов и честный отказ `NOT_FOUND`.
-- [x] **Дни 7–10 — FastAPI + Web UI + Telegram:** REST/SSE API (`app/api.py`), статический Web UI в стиле AgenticUI (`static/index.html`, живой Search Trace, инспектор документов, вкладка «Eval-табло») и тонкий `aiogram`-бот (`app/bot.py`).
-- [ ] **Дни 11–14 — Golden Eval + перенос скилла + VPS:** сборка 30–50 eval-кейсов, скрипт `evals/run.py`, подключение 2-й независимой базы знаний (`domain2-qa/SKILL.md`), `Dockerfile`, `compose.yml` и деплой через **Coolify + Hermes + `bws`**.
+- [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблоны доменных скиллов.
+- [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), RRF-ранжирование и мультикатегории (`document_categories`), baseline-замер (`80.0%` Recall@3, `p50 = 4.97 ms`).
+- [x] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, `Route & Rewrite`, мягкий поиск по категориям, цикл до 3 шагов, ускоренный fast-path `read_and_verify` и честный отказ `NOT_FOUND`.
+- [x] **Дни 7–10 — FastAPI + Web UI + Telegram + Загрузка БЗ:** REST/SSE API (`app/api.py`), статический Web UI (история диалогов, живой Search Trace, инспектор документов, индикатор статуса LLM, защищённый менеджер БЗ для `.xlsx/.csv/.pdf/.docx/.md/.jsonl` + ИИ-генератор `SKILL.md`) и `aiogram`-бот (`app/bot.py`).
+- [x] **Деплой и 2-й домен:** профиль `sadd-qa`, `Dockerfile`, `compose.yml`, `scripts/docker_entrypoint.py`, деплой в Coolify с автодеплоем по `push` в `main` и секретами из `bws`.
+- [ ] **Golden Eval:** сборка 30–50 eval-кейсов (`evals/golden_dataset.json`) и автоматический сравнительный раннер `evals/run.py` (Baseline vs Agentic Search).
 
 **Перспективы post-MVP:**
 - Гибридный поиск `FTS5 + sqlite-vec` в том же SQLite-файле (при подтверждённой необходимости по результатам Golden Eval).
