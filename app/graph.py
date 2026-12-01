@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import sqlite3
 import time
@@ -17,7 +18,7 @@ from langgraph.graph.message import add_messages
 from openai import BadRequestError, OpenAI
 from pydantic import BaseModel
 
-from app.config import Settings, get_settings
+from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import get_connection
 from app.schemas import (
     AnswerPayload,
@@ -36,6 +37,10 @@ MAX_SEARCH_STEPS = 3
 TModel = TypeVar("TModel", bound=BaseModel)
 
 _SKILL_CACHE: dict[tuple[str, int], str] = {}
+_CURRENT_LLM_SESSION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "current_llm_session",
+    default=None,
+)
 
 
 class LLMClient(Protocol):
@@ -95,12 +100,17 @@ class OpenAILLMClient:
             {"role": "system", "content": full_system},
             {"role": "user", "content": user_prompt},
         ]
+        extra_headers = build_llm_extra_headers(
+            self._settings.llm_base_url,
+            _CURRENT_LLM_SESSION.get(),
+        )
         try:
             completion = client.chat.completions.create(
                 model=self._settings.llm_model,
                 messages=messages,  # type: ignore[arg-type]
                 temperature=0.0,
                 response_format={"type": "json_object"},
+                extra_headers=extra_headers or None,
             )
         except BadRequestError:
             # Some OpenAI-compatible gateways reject response_format=json_object.
@@ -108,6 +118,7 @@ class OpenAILLMClient:
                 model=self._settings.llm_model,
                 messages=messages,  # type: ignore[arg-type]
                 temperature=0.0,
+                extra_headers=extra_headers or None,
             )
 
         content = completion.choices[0].message.content or "{}"
@@ -832,13 +843,17 @@ class AgentRunner:
         config = {"configurable": {"thread_id": active_thread}}
 
         t0 = time.perf_counter()
-        final_state = self._graph.invoke(
-            {
-                "messages": [HumanMessage(content=message)],
-                "profile": active_profile,
-            },
-            config=config,  # type: ignore[arg-type]
-        )
+        session_token = _CURRENT_LLM_SESSION.set(active_thread)
+        try:
+            final_state = self._graph.invoke(
+                {
+                    "messages": [HumanMessage(content=message)],
+                    "profile": active_profile,
+                },
+                config=config,  # type: ignore[arg-type]
+            )
+        finally:
+            _CURRENT_LLM_SESSION.reset(session_token)
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return self._build_response(dict(final_state), active_thread, active_profile, latency_ms)
 
@@ -855,31 +870,35 @@ class AgentRunner:
 
         t0 = time.perf_counter()
         emitted = 0
-        for chunk in self._graph.stream(
-            {
-                "messages": [HumanMessage(content=message)],
-                "profile": active_profile,
-            },
-            config=config,  # type: ignore[arg-type]
-            stream_mode="updates",
-        ):
-            for node_update in chunk.values():
-                if isinstance(node_update, dict) and "trace" in node_update:
-                    node_trace = node_update["trace"]
-                    if len(node_trace) > emitted:
-                        for item in node_trace[emitted:]:
-                            yield TraceEvent.model_validate(item)
-                        emitted = len(node_trace)
-                    elif node_trace and emitted == 0:
-                        for item in node_trace:
-                            yield TraceEvent.model_validate(item)
-                        emitted = len(node_trace)
+        session_token = _CURRENT_LLM_SESSION.set(active_thread)
+        try:
+            for chunk in self._graph.stream(
+                {
+                    "messages": [HumanMessage(content=message)],
+                    "profile": active_profile,
+                },
+                config=config,  # type: ignore[arg-type]
+                stream_mode="updates",
+            ):
+                for node_update in chunk.values():
+                    if isinstance(node_update, dict) and "trace" in node_update:
+                        node_trace = node_update["trace"]
+                        if len(node_trace) > emitted:
+                            for item in node_trace[emitted:]:
+                                yield TraceEvent.model_validate(item)
+                            emitted = len(node_trace)
+                        elif node_trace and emitted == 0:
+                            for item in node_trace:
+                                yield TraceEvent.model_validate(item)
+                            emitted = len(node_trace)
 
-        snapshot = self._graph.get_state(config)  # type: ignore[arg-type]
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-        yield self._build_response(
-            dict(snapshot.values),
-            active_thread,
-            active_profile,
-            latency_ms,
-        )
+            snapshot = self._graph.get_state(config)  # type: ignore[arg-type]
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            yield self._build_response(
+                dict(snapshot.values),
+                active_thread,
+                active_profile,
+                latency_ms,
+            )
+        finally:
+            _CURRENT_LLM_SESSION.reset(session_token)

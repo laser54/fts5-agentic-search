@@ -8,6 +8,7 @@ import re
 import secrets
 import tempfile
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from app.config import Settings, get_settings
+from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import (
     delete_documents_by_source,
     get_connection,
@@ -207,7 +208,10 @@ def _probe_llm_status(settings: Settings) -> LLMStatusResponse:
             checked_at=checked_at,
         )
 
-    headers = {"Authorization": f"Bearer {api_key or 'ollama'}"}
+    headers = {
+        "Authorization": f"Bearer {api_key or 'ollama'}",
+        **build_llm_extra_headers(settings.llm_base_url, f"health-{uuid.uuid4().hex[:12]}"),
+    }
     started = time.perf_counter()
     try:
         with httpx.Client(timeout=5.0) as client:

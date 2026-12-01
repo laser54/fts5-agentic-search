@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 from openai import OpenAI
 
-from app.config import Settings
+from app.config import Settings, build_llm_extra_headers
 from app.db import get_connection, list_sources
 from app.schemas import TokenUsage
 from app.search import list_catalog
@@ -124,6 +125,7 @@ def _call_configured_llm(
     settings: Settings,
     system_prompt: str,
     user_prompt: str,
+    session_id: str | None = None,
 ) -> tuple[str, TokenUsage]:
     if not settings.llm_api_key.strip() and "localhost" not in settings.llm_base_url:
         raise ValueError(
@@ -134,6 +136,10 @@ def _call_configured_llm(
         api_key=settings.llm_api_key.strip() or "ollama",
         base_url=settings.llm_base_url,
     )
+    extra_headers = build_llm_extra_headers(
+        settings.llm_base_url,
+        session_id or f"skill-{uuid.uuid4().hex[:12]}",
+    )
     completion = client.chat.completions.create(
         model=settings.llm_model,
         messages=[
@@ -141,6 +147,7 @@ def _call_configured_llm(
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.2,
+        extra_headers=extra_headers or None,
     )
     content = completion.choices[0].message.content or ""
     raw_usage = completion.usage
@@ -197,8 +204,9 @@ def generate_skill_markdown(
         f"{notes_block}"
     )
 
+    session_id = f"skill-{profile}-{uuid.uuid4().hex[:12]}"
     caller = completion_fn or (
-        lambda sys_p, usr_p: _call_configured_llm(settings, sys_p, usr_p)
+        lambda sys_p, usr_p: _call_configured_llm(settings, sys_p, usr_p, session_id=session_id)
     )
     raw_output, usage = caller(system_prompt, user_prompt)
     cleaned = _strip_markdown_fences(raw_output)

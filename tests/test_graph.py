@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from types import SimpleNamespace
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from app.config import Settings
+from app.config import Settings, build_llm_extra_headers
 from app.db import get_connection, init_knowledge_db, insert_documents_bulk
-from app.graph import AgentRunner
+from app.graph import _CURRENT_LLM_SESSION, AgentRunner, OpenAILLMClient
 from app.schemas import (
     AnswerPayload,
     CandidateDecision,
@@ -301,3 +302,91 @@ def test_conflict_note_and_hallucinated_citation_filtering(tmp_path: Path) -> No
     assert 99999 not in resp.citations
     assert resp.conflict_note is not None
     assert "[#1]" in resp.conflict_note
+
+
+def test_build_llm_extra_headers_for_opencode_and_others() -> None:
+    assert build_llm_extra_headers("https://opencode.ai/zen/go/v1", "conv-42") == {
+        "x-opencode-session": "conv-42"
+    }
+    generated = build_llm_extra_headers("https://api.opencode.ai/v1")
+    assert generated["x-opencode-session"].startswith("fts5-")
+    assert len(generated["x-opencode-session"]) > 10
+
+    assert build_llm_extra_headers("https://api.openai.com/v1", "conv-42") == {}
+    assert build_llm_extra_headers("http://localhost:11434/v1", "conv-42") == {}
+
+
+def test_openai_client_forwards_opencode_session_header() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class FakeCompletions:
+        def create(self, **kwargs: Any) -> Any:
+            captured.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"standalone_query": "тест", "planned_queries": ["тест"]}'
+                        )
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+            )
+
+    opencode_settings = Settings(
+        llm_api_key="test-key",
+        llm_base_url="https://opencode.ai/zen/go/v1",
+        llm_model="deepseek-v4.1-flash",
+    )
+    client = OpenAILLMClient(opencode_settings)
+    client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))  # type: ignore[assignment]
+
+    token = _CURRENT_LLM_SESSION.set("thread-abc")
+    try:
+        client.complete_json("sys", "usr", RouteDecision)
+    finally:
+        _CURRENT_LLM_SESSION.reset(token)
+
+    assert captured[-1]["extra_headers"] == {"x-opencode-session": "thread-abc"}
+
+    openai_settings = Settings(
+        llm_api_key="test-key",
+        llm_base_url="https://api.openai.com/v1",
+        llm_model="gpt-4o-mini",
+    )
+    other_client = OpenAILLMClient(openai_settings)
+    other_client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))  # type: ignore[assignment]
+
+    token = _CURRENT_LLM_SESSION.set("thread-abc")
+    try:
+        other_client.complete_json("sys", "usr", RouteDecision)
+    finally:
+        _CURRENT_LLM_SESSION.reset(token)
+
+    assert captured[-1]["extra_headers"] is None
+
+
+def test_agent_runner_sets_and_resets_session_context(tmp_path: Path) -> None:
+    settings = _setup_env(tmp_path)
+    observed_sessions: list[str | None] = []
+
+    def handler(_sys: str, _usr: str, schema: type[BaseModel]) -> BaseModel:
+        observed_sessions.append(_CURRENT_LLM_SESSION.get())
+        if schema is RouteDecision:
+            return RouteDecision(standalone_query="возврат", planned_queries=["возврат"])
+        if schema is CandidateDecision:
+            return CandidateDecision(action="read_docs", selected_doc_ids=[1])
+        if schema is VerifyDecision:
+            return VerifyDecision(sufficient=True, status="ANSWER", citations=[1])
+        return AnswerPayload(answer="Срок 14 дней [#1].", citations=[1])
+
+    with AgentRunner(settings=settings, llm_client=FakeLLMClient(handler)) as runner:
+        runner.invoke("Сколько дней на возврат?", thread_id="sess-invoke-1")
+        assert _CURRENT_LLM_SESSION.get() is None
+
+        list(runner.stream("Сколько дней на возврат?", thread_id="sess-stream-2"))
+        assert _CURRENT_LLM_SESSION.get() is None
+
+    assert "sess-invoke-1" in observed_sessions
+    assert "sess-stream-2" in observed_sessions
+

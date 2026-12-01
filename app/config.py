@@ -1,7 +1,9 @@
 """Application configuration loaded from environment variables and optional .env."""
 
+import uuid
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,6 +51,18 @@ class Settings(BaseSettings):
         """Return path to SKILL.md for the given or default profile."""
         active_profile = profile or self.default_profile
         return self.skills_dir / f"{active_profile}-qa" / "SKILL.md"
+
+
+def build_llm_extra_headers(
+    base_url: str,
+    session_id: str | None = None,
+) -> dict[str, str]:
+    """Return provider-specific routing headers (e.g. x-opencode-session for OpenCode Go)."""
+    host = (urlparse(base_url).hostname or "").lower()
+    if host == "opencode.ai" or host.endswith(".opencode.ai"):
+        resolved = (session_id or "").strip() or f"fts5-{uuid.uuid4().hex}"
+        return {"x-opencode-session": resolved}
+    return {}
 
 
 @lru_cache(maxsize=1)
