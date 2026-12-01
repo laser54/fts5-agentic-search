@@ -247,6 +247,47 @@ def test_list_catalog_and_get_documents(tmp_path: Path) -> None:
         assert fetched[0].body == "Текст C"
 
 
+def test_rrf_prevents_noisy_long_query_from_crowding_out_exact_query(tmp_path: Path) -> None:
+    db_path = tmp_path / "rrf.db"
+    init_knowledge_db(db_path)
+    with get_connection(db_path) as conn:
+        insert_documents_bulk(
+            conn,
+            [
+                DocumentInput(
+                    id=1,
+                    title="Удаление РКПД",
+                    tags="ркпд, удаление",
+                    body="Ошибочно созданный проект удаляется через кнопку Удалить.",
+                    category="Работа с РКПД",
+                ),
+                DocumentInput(
+                    id=2,
+                    title="Восстановление личной папки в корзине",
+                    tags="корзина, папка, восстановление",
+                    body="Восстановить удалённую личную папку из корзины РКПД нельзя.",
+                    category="Консультация",
+                ),
+                DocumentInput(
+                    id=3,
+                    title="Корзина и восстановление данных",
+                    tags="корзина, восстановление",
+                    body="Описание корзины и восстановления объектов.",
+                    category="Консультация",
+                ),
+            ],
+            lemmatize_text,
+        )
+
+        hits = search_fts5(
+            conn,
+            ["удаление РКПД", "РКПД корзина восстановление"],
+            limit=3,
+        )
+        assert hits[0].id in {1, 2}
+        assert {h.id for h in hits[:2]} == {1, 2}
+
+
 def test_tg_sessions_and_settings_without_env(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     settings = Settings(_env_file=None)

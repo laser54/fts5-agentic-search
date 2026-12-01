@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextvars
 import json
 import sqlite3
 import time
@@ -26,6 +25,7 @@ from app.schemas import (
     CatalogResult,
     ChatResponse,
     RouteDecision,
+    SearchHit,
     TokenUsage,
     TraceEvent,
     VerifyDecision,
@@ -37,10 +37,6 @@ MAX_SEARCH_STEPS = 3
 TModel = TypeVar("TModel", bound=BaseModel)
 
 _SKILL_CACHE: dict[tuple[str, int], str] = {}
-_CURRENT_LLM_SESSION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "current_llm_session",
-    default=None,
-)
 
 
 class LLMClient(Protocol):
@@ -88,6 +84,7 @@ class OpenAILLMClient:
         system_prompt: str,
         user_prompt: str,
         schema: type[TModel],
+        session_id: str | None = None,
     ) -> tuple[TModel, TokenUsage]:
         client = self._get_client()
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
@@ -102,7 +99,7 @@ class OpenAILLMClient:
         ]
         extra_headers = build_llm_extra_headers(
             self._settings.llm_base_url,
-            _CURRENT_LLM_SESSION.get(),
+            session_id,
         )
         try:
             completion = client.chat.completions.create(
@@ -130,6 +127,57 @@ class OpenAILLMClient:
             total_tokens=int(getattr(raw_usage, "total_tokens", 0) or 0),
         )
         return parsed, usage
+
+
+def _complete_json[TResp: BaseModel](
+    llm_client: LLMClient,
+    system_prompt: str,
+    user_prompt: str,
+    schema: type[TResp],
+    session_id: str | None = None,
+) -> tuple[TResp, TokenUsage]:
+    if isinstance(llm_client, OpenAILLMClient):
+        return llm_client.complete_json(
+            system_prompt,
+            user_prompt,
+            schema,
+            session_id=session_id,
+        )
+    return llm_client.complete_json(system_prompt, user_prompt, schema)
+
+
+def _compact_skill_for_selection(skill_text: str, max_chars: int = 1800) -> str:
+    """Keep header and category/routing overview for lightweight candidate selection."""
+    if len(skill_text) <= max_chars:
+        return skill_text
+    cut = skill_text.rfind("\n", 0, max_chars)
+    return skill_text[: cut if cut > max_chars // 2 else max_chars].rstrip()
+
+
+def _merge_cat_and_global_hits(
+    cat_hits: list[SearchHit],
+    global_hits: list[SearchHit],
+    limit: int = 10,
+) -> list[SearchHit]:
+    merged_by_id = {hit.id: hit for hit in global_hits}
+    for hit in cat_hits:
+        merged_by_id[hit.id] = hit.model_copy(update={"score": round(hit.score - 0.015, 6)})
+    return sorted(
+        merged_by_id.values(),
+        key=lambda h: (0 if h.match_source == "fts5" else 1, h.score, h.id),
+    )[:limit]
+
+
+def _search_with_soft_category(
+    conn: sqlite3.Connection,
+    queries: list[str],
+    target_category: str | None,
+) -> list[SearchHit]:
+    if target_category is None:
+        return search_fts5(conn, queries, category=None, limit=10)
+    cat_hits = search_fts5(conn, queries, category=target_category, limit=6)
+    global_hits = search_fts5(conn, queries, category=None, limit=8)
+    return _merge_cat_and_global_hits(cat_hits, global_hits, limit=10)
 
 
 def load_skill_text(skills_dir: Path, profile: str) -> str:
@@ -242,6 +290,7 @@ class AgentState(TypedDict, total=False):
     """Persistent multi-turn LangGraph state saved in SqliteSaver."""
 
     messages: Annotated[list[AnyMessage], add_messages]
+    thread_id: str
     profile: str
     skill_instructions: str
     loaded_docs: dict[int, dict[str, Any]]
@@ -254,6 +303,7 @@ class AgentState(TypedDict, total=False):
     use_catalog: bool
     catalog_snapshot: str
     candidates: list[dict[str, Any]]
+    latest_candidate_ids: list[int]
     selected_doc_ids: list[int]
     status: Literal["SEARCHING", "ANSWER", "NOT_FOUND"]
     answer: str
@@ -286,7 +336,7 @@ def _build_graph(
             "profile": profile,
             "skill_instructions": skill_text,
             "loaded_docs": loaded_docs,
-            "tried_queries": list(state.get("tried_queries") or []),
+            "tried_queries": [],
             "step_count": 0,
             "from_cache": False,
             "standalone_query": "",
@@ -295,6 +345,7 @@ def _build_graph(
             "use_catalog": False,
             "catalog_snapshot": "",
             "candidates": [],
+            "latest_candidate_ids": [],
             "selected_doc_ids": [],
             "status": "SEARCHING",
             "answer": "",
@@ -327,7 +378,13 @@ def _build_graph(
             f"Уже выполненные ранее запросы: {tried_queries}\n\n"
             f"Уже загруженные документы (loaded_docs):\n{_format_loaded_docs(loaded_docs)}"
         )
-        decision, token_usage = llm_client.complete_json(system_prompt, user_prompt, RouteDecision)
+        decision, token_usage = _complete_json(
+            llm_client,
+            system_prompt,
+            user_prompt,
+            RouteDecision,
+            session_id=state.get("thread_id"),
+        )
         usage = _merge_usage(state.get("usage"), token_usage)
 
         if decision.can_answer_from_cache and loaded_docs:
@@ -393,14 +450,28 @@ def _build_graph(
             int(c["id"]): dict(c) for c in (state.get("candidates") or [])
         }
         hits_count = 0
+        latest_ids: list[int] = []
+
+        raw_user_query = _latest_user_message(list(state.get("messages") or [])).strip()
+        raw_key = _normalize_query_key(raw_user_query)
 
         with get_connection(db_path) as conn:
             if new_queries and not use_catalog:
-                hits = search_fts5(conn, new_queries, category=target_category, limit=8)
-                if not hits and target_category is not None:
-                    # Fallback across all categories (e.g. Excel imported as 'general').
-                    hits = search_fts5(conn, new_queries, category=None, limit=8)
+                hits = _search_with_soft_category(conn, new_queries, target_category)
+                if (
+                    hits
+                    and step_count == 1
+                    and raw_key
+                    and raw_key not in {_normalize_query_key(q) for q in new_queries}
+                ):
+                    hits = _search_with_soft_category(
+                        conn,
+                        [*new_queries, raw_user_query],
+                        target_category,
+                    )
+
                 hits_count = len(hits)
+                latest_ids = [hit.id for hit in hits]
                 for hit in hits:
                     candidates_by_id[hit.id] = hit.model_dump()
 
@@ -431,6 +502,7 @@ def _build_graph(
             "step_count": step_count,
             "tried_queries": tried_queries,
             "candidates": merged_candidates,
+            "latest_candidate_ids": latest_ids,
             "catalog_snapshot": catalog_snapshot,
             "use_catalog": False,
             "trace": trace,
@@ -439,13 +511,14 @@ def _build_graph(
     def node_evaluate_candidates(state: AgentState) -> dict[str, Any]:
         step_count = int(state.get("step_count") or 0)
         candidates = list(state.get("candidates") or [])
+        latest_ids = list(state.get("latest_candidate_ids") or [])
         catalog_snapshot = state.get("catalog_snapshot") or ""
         tried_queries = list(state.get("tried_queries") or [])
         loaded_docs = _normalize_loaded_docs(state.get("loaded_docs"))
         standalone = state.get("standalone_query") or _latest_user_message(
             list(state.get("messages") or [])
         )
-        skill_text = state.get("skill_instructions") or ""
+        skill_text = _compact_skill_for_selection(state.get("skill_instructions") or "")
 
         if not candidates and not catalog_snapshot:
             if step_count >= MAX_SEARCH_STEPS:
@@ -457,10 +530,26 @@ def _build_graph(
                 "status": "SEARCHING",
             }
 
+        cand_by_id = {int(c["id"]): c for c in candidates}
+        ordered_candidates: list[dict[str, Any]] = []
+        seen_cand_ids: set[int] = set()
+        for doc_id in latest_ids:
+            cand = cand_by_id.get(doc_id)
+            if cand is not None and doc_id not in loaded_docs and doc_id not in seen_cand_ids:
+                seen_cand_ids.add(doc_id)
+                ordered_candidates.append(cand)
+        for cand in sorted(candidates, key=lambda item: float(item.get("score", 0.0))):
+            doc_id = int(cand["id"])
+            if doc_id not in loaded_docs and doc_id not in seen_cand_ids:
+                seen_cand_ids.add(doc_id)
+                ordered_candidates.append(cand)
+        if not ordered_candidates:
+            ordered_candidates = candidates
+
         cand_lines = [
             f"- [#{c['id']}] ({c.get('category', '')}, {c.get('match_source', '')}) "
             f"{c.get('title', '')}: {c.get('snippet', '')}"
-            for c in candidates[:12]
+            for c in ordered_candidates[:15]
         ]
         system_prompt = (
             "Ты выбираешь наиболее релевантные документы по сниппетам или каталогу.\n"
@@ -480,8 +569,12 @@ def _build_graph(
             + ("\n".join(cand_lines) if cand_lines else "(кандидатов нет)")
             + (f"\n\n{catalog_snapshot}" if catalog_snapshot else "")
         )
-        decision, token_usage = llm_client.complete_json(
-            system_prompt, user_prompt, CandidateDecision
+        decision, token_usage = _complete_json(
+            llm_client,
+            system_prompt,
+            user_prompt,
+            CandidateDecision,
+            session_id=state.get("thread_id"),
         )
         usage = _merge_usage(state.get("usage"), token_usage)
 
@@ -561,11 +654,14 @@ def _build_graph(
 
         system_prompt = (
             "Ты верификатор полноты и непротиворечивости ответа по базе знаний.\n"
-            "Проверь числовые пороги, сроки, исключения, отрицания и конфликты между документами.\n"
-            "- Если данных достаточно для точного ответа: sufficient=true, status='ANSWER', "
-            "citations=[doc_ids], conflict_note (если найдены противоречия между документами).\n"
-            "- Если данных недостаточно: sufficient=false; при возможности уточнить поиск "
-            "укажи next_queries или use_catalog=true; иначе status='NOT_FOUND'.\n\n"
+            "Проверь числовые пороги, сроки, исключения, отрицания и конфликты "
+            "между документами.\n"
+            "- Если данных достаточно для точного ответа: поставь sufficient=true, "
+            "status='ANSWER', укажи citations=[doc_ids], conflict_note (если есть) "
+            "и СРАЗУ сформируй готовый точный ответ пользователю в поле answer, "
+            "опираясь ИСКЛЮЧИТЕЛЬНО на тексты из loaded_docs со ссылками [#doc_id].\n"
+            "- Если данных недостаточно: поставь sufficient=false, answer='', при возможности "
+            "уточнить поиск укажи next_queries или use_catalog=true; иначе status='NOT_FOUND'.\n\n"
             f"Инструкция профиля:\n{skill_text}"
         )
         user_prompt = (
@@ -574,11 +670,47 @@ def _build_graph(
             f"Проверенные запросы: {tried_queries}\n\n"
             f"Доступные полные документы (loaded_docs):\n{_format_loaded_docs(loaded_docs)}"
         )
-        decision, token_usage = llm_client.complete_json(system_prompt, user_prompt, VerifyDecision)
+        decision, token_usage = _complete_json(
+            llm_client,
+            system_prompt,
+            user_prompt,
+            VerifyDecision,
+            session_id=state.get("thread_id"),
+        )
         usage = _merge_usage(state.get("usage"), token_usage)
 
-        valid_citations = [int(i) for i in decision.citations if int(i) in loaded_docs]
+        seen_cites: set[int] = set()
+        valid_citations: list[int] = []
+        for raw_id in decision.citations:
+            doc_id = int(raw_id)
+            if doc_id in loaded_docs and doc_id not in seen_cites:
+                seen_cites.add(doc_id)
+                valid_citations.append(doc_id)
+
         if decision.sufficient and decision.status == "ANSWER":
+            answer_text = decision.answer.strip()
+            if answer_text:
+                if not valid_citations:
+                    valid_citations = sorted(loaded_docs)
+                done_trace = _append_trace(
+                    trace,
+                    "done",
+                    "read_and_verify",
+                    f"Сформирован ответ со ссылками {valid_citations}",
+                    step=step_count,
+                    data={"status": "ANSWER", "citations": valid_citations},
+                )
+                return {
+                    "loaded_docs": loaded_docs,
+                    "selected_doc_ids": [],
+                    "status": "ANSWER",
+                    "answer": answer_text,
+                    "citations": valid_citations,
+                    "conflict_note": decision.conflict_note,
+                    "messages": [AIMessage(content=answer_text)],
+                    "trace": done_trace,
+                    "usage": usage,
+                }
             return {
                 "loaded_docs": loaded_docs,
                 "selected_doc_ids": [],
@@ -633,7 +765,13 @@ def _build_graph(
             f"Предварительная заметка о конфликте: {conflict_note or 'нет'}\n\n"
             f"Полные тексты loaded_docs:\n{_format_loaded_docs(loaded_docs)}"
         )
-        payload, token_usage = llm_client.complete_json(system_prompt, user_prompt, AnswerPayload)
+        payload, token_usage = _complete_json(
+            llm_client,
+            system_prompt,
+            user_prompt,
+            AnswerPayload,
+            session_id=state.get("thread_id"),
+        )
         usage = _merge_usage(state.get("usage"), token_usage)
 
         # Strip hallucinated doc_ids that were never loaded into loaded_docs.
@@ -715,8 +853,10 @@ def _build_graph(
 
     def route_after_verify(
         state: AgentState,
-    ) -> Literal["generate_answer", "execute_search", "not_found"]:
+    ) -> Literal["done", "generate_answer", "execute_search", "not_found"]:
         if state.get("status") == "ANSWER":
+            if str(state.get("answer") or "").strip():
+                return "done"
             return "generate_answer"
         if int(state.get("step_count") or 0) < MAX_SEARCH_STEPS:
             return "execute_search"
@@ -755,6 +895,7 @@ def _build_graph(
         "read_and_verify",
         route_after_verify,
         {
+            "done": END,
             "generate_answer": "generate_answer",
             "execute_search": "execute_search",
             "not_found": "not_found",
@@ -843,17 +984,14 @@ class AgentRunner:
         config = {"configurable": {"thread_id": active_thread}}
 
         t0 = time.perf_counter()
-        session_token = _CURRENT_LLM_SESSION.set(active_thread)
-        try:
-            final_state = self._graph.invoke(
-                {
-                    "messages": [HumanMessage(content=message)],
-                    "profile": active_profile,
-                },
-                config=config,  # type: ignore[arg-type]
-            )
-        finally:
-            _CURRENT_LLM_SESSION.reset(session_token)
+        final_state = self._graph.invoke(
+            {
+                "messages": [HumanMessage(content=message)],
+                "profile": active_profile,
+                "thread_id": active_thread,
+            },
+            config=config,  # type: ignore[arg-type]
+        )
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return self._build_response(dict(final_state), active_thread, active_profile, latency_ms)
 
@@ -870,35 +1008,32 @@ class AgentRunner:
 
         t0 = time.perf_counter()
         emitted = 0
-        session_token = _CURRENT_LLM_SESSION.set(active_thread)
-        try:
-            for chunk in self._graph.stream(
-                {
-                    "messages": [HumanMessage(content=message)],
-                    "profile": active_profile,
-                },
-                config=config,  # type: ignore[arg-type]
-                stream_mode="updates",
-            ):
-                for node_update in chunk.values():
-                    if isinstance(node_update, dict) and "trace" in node_update:
-                        node_trace = node_update["trace"]
-                        if len(node_trace) > emitted:
-                            for item in node_trace[emitted:]:
-                                yield TraceEvent.model_validate(item)
-                            emitted = len(node_trace)
-                        elif node_trace and emitted == 0:
-                            for item in node_trace:
-                                yield TraceEvent.model_validate(item)
-                            emitted = len(node_trace)
+        for chunk in self._graph.stream(
+            {
+                "messages": [HumanMessage(content=message)],
+                "profile": active_profile,
+                "thread_id": active_thread,
+            },
+            config=config,  # type: ignore[arg-type]
+            stream_mode="updates",
+        ):
+            for node_update in chunk.values():
+                if isinstance(node_update, dict) and "trace" in node_update:
+                    node_trace = node_update["trace"]
+                    if len(node_trace) > emitted:
+                        for item in node_trace[emitted:]:
+                            yield TraceEvent.model_validate(item)
+                        emitted = len(node_trace)
+                    elif node_trace and emitted == 0:
+                        for item in node_trace:
+                            yield TraceEvent.model_validate(item)
+                        emitted = len(node_trace)
 
-            snapshot = self._graph.get_state(config)  # type: ignore[arg-type]
-            latency_ms = (time.perf_counter() - t0) * 1000.0
-            yield self._build_response(
-                dict(snapshot.values),
-                active_thread,
-                active_profile,
-                latency_ms,
-            )
-        finally:
-            _CURRENT_LLM_SESSION.reset(session_token)
+        snapshot = self._graph.get_state(config)  # type: ignore[arg-type]
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        yield self._build_response(
+            dict(snapshot.values),
+            active_thread,
+            active_profile,
+            latency_ms,
+        )

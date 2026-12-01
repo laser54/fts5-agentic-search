@@ -151,7 +151,9 @@ def search_fts5(
         return []
 
     best_hits: dict[int, SearchHit] = {}
+    rrf_scores: dict[int, float] = {}
     fetch_limit = max(limit * 2, limit)
+    rrf_k = 20.0
 
     for query in queries:
         tokens = sanitize_fts5_tokens(query)
@@ -191,24 +193,26 @@ def search_fts5(
                 )
 
         snippet_tokens = tokens or raw_tokens
-        for row in rows:
+        weight = 1.0 if source == "fts5" else 0.5
+        for rank, row in enumerate(rows, start=1):
             doc_id = int(row["id"])
-            score = float(row["score"])
+            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + (weight / (rrf_k + rank))
             candidate = SearchHit(
                 id=doc_id,
                 title=str(row["title"]),
                 category=str(row["category"]),
-                score=score,
+                score=float(row["score"]),
                 snippet=build_snippet(str(row["body"]), snippet_tokens),
                 match_source="trigram" if source == "trigram" else "fts5",
             )
             existing = best_hits.get(doc_id)
-            if existing is None:
+            if existing is None or (
+                existing.match_source == "trigram" and candidate.match_source == "fts5"
+            ):
                 best_hits[doc_id] = candidate
-            elif existing.match_source == "trigram" and candidate.match_source == "fts5":
-                best_hits[doc_id] = candidate
-            elif existing.match_source == candidate.match_source and score < existing.score:
-                best_hits[doc_id] = candidate
+
+    for doc_id, hit in best_hits.items():
+        hit.score = round(-rrf_scores[doc_id], 6)
 
     ranked = sorted(
         best_hits.values(),

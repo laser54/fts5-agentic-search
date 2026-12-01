@@ -133,6 +133,7 @@ class VerifyDecision(BaseModel):
 
     sufficient: bool
     status: Literal["ANSWER", "NOT_FOUND"] = "ANSWER"
+    answer: str = ""
     citations: list[int] = Field(default_factory=list)
     conflict_note: str | None = None
     next_queries: list[str] = Field(default_factory=list)

@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from app.config import Settings, build_llm_extra_headers
 from app.db import get_connection, init_knowledge_db, insert_documents_bulk
-from app.graph import _CURRENT_LLM_SESSION, AgentRunner, OpenAILLMClient
+from app.graph import AgentRunner, OpenAILLMClient
 from app.schemas import (
     AnswerPayload,
     CandidateDecision,
@@ -341,12 +341,7 @@ def test_openai_client_forwards_opencode_session_header() -> None:
     client = OpenAILLMClient(opencode_settings)
     client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))  # type: ignore[assignment]
 
-    token = _CURRENT_LLM_SESSION.set("thread-abc")
-    try:
-        client.complete_json("sys", "usr", RouteDecision)
-    finally:
-        _CURRENT_LLM_SESSION.reset(token)
-
+    client.complete_json("sys", "usr", RouteDecision, session_id="thread-abc")
     assert captured[-1]["extra_headers"] == {"x-opencode-session": "thread-abc"}
 
     openai_settings = Settings(
@@ -357,36 +352,175 @@ def test_openai_client_forwards_opencode_session_header() -> None:
     other_client = OpenAILLMClient(openai_settings)
     other_client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))  # type: ignore[assignment]
 
-    token = _CURRENT_LLM_SESSION.set("thread-abc")
-    try:
-        other_client.complete_json("sys", "usr", RouteDecision)
-    finally:
-        _CURRENT_LLM_SESSION.reset(token)
-
+    other_client.complete_json("sys", "usr", RouteDecision, session_id="thread-abc")
     assert captured[-1]["extra_headers"] is None
 
 
-def test_agent_runner_sets_and_resets_session_context(tmp_path: Path) -> None:
+def test_agent_runner_passes_thread_id_across_invoke_and_stream(tmp_path: Path) -> None:
     settings = _setup_env(tmp_path)
-    observed_sessions: list[str | None] = []
+    opencode_settings = Settings(
+        _env_file=None,
+        data_dir=settings.data_dir,
+        skills_dir=settings.skills_dir,
+        default_profile=settings.default_profile,
+        llm_api_key="test-key",
+        llm_base_url="https://opencode.ai/zen/go/v1",
+        llm_model="deepseek-v4.1-flash",
+    )
+    observed_headers: list[dict[str, str] | None] = []
+
+    class FakeCompletions:
+        def create(self, **kwargs: Any) -> Any:
+            observed_headers.append(kwargs.get("extra_headers"))
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=(
+                                '{"can_answer_from_cache": false, '
+                                '"standalone_query": "возврат", "planned_queries": ["возврат"]}'
+                            )
+                        )
+                        if len(observed_headers) % 3 == 1
+                        else SimpleNamespace(
+                            content='{"action": "read_docs", "selected_doc_ids": [1]}'
+                        )
+                        if len(observed_headers) % 3 == 2
+                        else SimpleNamespace(
+                            content=(
+                                '{"sufficient": true, "status": "ANSWER", '
+                                '"answer": "Срок 14 дней [#1].", "citations": [1]}'
+                            )
+                        )
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+            )
+
+    llm_client = OpenAILLMClient(opencode_settings)
+    llm_client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))  # type: ignore[assignment]
+
+    with AgentRunner(settings=opencode_settings, llm_client=llm_client) as runner:
+        invoke_resp = runner.invoke("Сколько дней на возврат?", thread_id="sess-invoke-1")
+        stream_events = list(runner.stream("Сколько дней на возврат?", thread_id="sess-stream-2"))
+
+    assert invoke_resp.status == "ANSWER"
+    assert isinstance(stream_events[-1], ChatResponse)
+    assert stream_events[-1].status == "ANSWER"
+    assert {"x-opencode-session": "sess-invoke-1"} in observed_headers
+    assert {"x-opencode-session": "sess-stream-2"} in observed_headers
+
+
+def test_verify_fast_path_skips_generate_answer(tmp_path: Path) -> None:
+    settings = _setup_env(tmp_path)
 
     def handler(_sys: str, _usr: str, schema: type[BaseModel]) -> BaseModel:
-        observed_sessions.append(_CURRENT_LLM_SESSION.get())
         if schema is RouteDecision:
-            return RouteDecision(standalone_query="возврат", planned_queries=["возврат"])
+            return RouteDecision(standalone_query="возврат", planned_queries=["возврат товара"])
         if schema is CandidateDecision:
             return CandidateDecision(action="read_docs", selected_doc_ids=[1])
         if schema is VerifyDecision:
-            return VerifyDecision(sufficient=True, status="ANSWER", citations=[1])
-        return AnswerPayload(answer="Срок 14 дней [#1].", citations=[1])
+            return VerifyDecision(
+                sufficient=True,
+                status="ANSWER",
+                answer="Возврат возможен в течение 14 дней [#1].",
+                citations=[1, 999],
+            )
+        raise AssertionError("generate_answer should be skipped when VerifyDecision has answer")
+
+    llm = FakeLLMClient(handler)
+    with AgentRunner(settings=settings, llm_client=llm) as runner:
+        resp = runner.invoke("Как вернуть товар?", thread_id="fast-1")
+
+    assert resp.status == "ANSWER"
+    assert resp.answer == "Возврат возможен в течение 14 дней [#1]."
+    assert resp.citations == [1]
+    assert llm.calls == ["RouteDecision", "CandidateDecision", "VerifyDecision"]
+
+
+def test_soft_category_merge_finds_doc_in_other_category(tmp_path: Path) -> None:
+    settings = _setup_env(tmp_path)
+
+    def handler(_sys: str, usr: str, schema: type[BaseModel]) -> BaseModel:
+        if schema is RouteDecision:
+            return RouteDecision(
+                standalone_query="возврат для юридических лиц",
+                planned_queries=["юридических лиц"],
+                target_category="returns_refunds",
+            )
+        if schema is CandidateDecision:
+            assert "[#2]" in usr
+            return CandidateDecision(action="read_docs", selected_doc_ids=[2])
+        if schema is VerifyDecision:
+            return VerifyDecision(
+                sufficient=True,
+                status="ANSWER",
+                answer="Для юрлиц 14 дней не действует [#2].",
+                citations=[2],
+            )
+        raise AssertionError("Unexpected call")
 
     with AgentRunner(settings=settings, llm_client=FakeLLMClient(handler)) as runner:
-        runner.invoke("Сколько дней на возврат?", thread_id="sess-invoke-1")
-        assert _CURRENT_LLM_SESSION.get() is None
+        resp = runner.invoke("Возврат для юрлиц?", thread_id="soft-cat-1")
 
-        list(runner.stream("Сколько дней на возврат?", thread_id="sess-stream-2"))
-        assert _CURRENT_LLM_SESSION.get() is None
+    assert resp.status == "ANSWER"
+    assert resp.citations == [2]
 
-    assert "sess-invoke-1" in observed_sessions
-    assert "sess-stream-2" in observed_sessions
+
+def test_step_prioritizes_fresh_candidates_above_limit(tmp_path: Path) -> None:
+    settings = _setup_env(tmp_path)
+    db_path = settings.profile_db_path("support")
+    with get_connection(db_path) as conn:
+        extra_docs = [
+            DocumentInput(
+                id=100 + i,
+                title=f"Общий регламент возврата #{i}",
+                tags="общий, возврат",
+                body=f"Подробный текст общего регламента номер {i}.",
+                category="general",
+            )
+            for i in range(15)
+        ] + [
+            DocumentInput(
+                id=200,
+                title="Журнал аудита удалений карточек",
+                tags="аудит, журнал, удаление",
+                body="Узнать, кто удалил карточку, можно в отчёте аудита.",
+                category="audit",
+            )
+        ]
+        insert_documents_bulk(conn, extra_docs, lemmatize_text)
+
+    seen_prompts: list[str] = []
+
+    def handler(_sys: str, usr: str, schema: type[BaseModel]) -> BaseModel:
+        if schema is RouteDecision:
+            return RouteDecision(
+                standalone_query="общий регламент",
+                planned_queries=["общий регламент"],
+            )
+        if schema is CandidateDecision:
+            seen_prompts.append(usr)
+            if len(seen_prompts) == 1:
+                return CandidateDecision(
+                    action="refine_search",
+                    next_queries=["кто удалил карточку аудит"],
+                )
+            assert "[#200]" in usr
+            return CandidateDecision(action="read_docs", selected_doc_ids=[200])
+        if schema is VerifyDecision:
+            return VerifyDecision(
+                sufficient=True,
+                status="ANSWER",
+                answer="Смотреть в отчёте аудита [#200].",
+                citations=[200],
+            )
+        raise AssertionError("Unexpected call")
+
+    with AgentRunner(settings=settings, llm_client=FakeLLMClient(handler)) as runner:
+        resp = runner.invoke("Покажи регламент", thread_id="fresh-1")
+
+    assert resp.status == "ANSWER"
+    assert resp.citations == [200]
+
 
