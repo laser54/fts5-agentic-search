@@ -1,7 +1,10 @@
 function agenticSearchApp() {
+  const HISTORY_STORAGE_KEY = "fts5_conversations_v1";
+  const HISTORY_OPEN_KEY = "fts5_history_open";
+  const MAX_SAVED_CONVERSATIONS = 40;
+
   return {
     theme: localStorage.getItem("fts5_theme") || "dark",
-    activeTab: "chat",
     profiles: [],
     selectedProfile: localStorage.getItem("fts5_profile") || "support",
     threadId:
@@ -10,6 +13,16 @@ function agenticSearchApp() {
     authRequired: false,
     accessCode: localStorage.getItem("fts5_access_code") || "",
     accessCodeDraft: "",
+
+    historyOpen:
+      typeof window !== "undefined"
+        ? window.innerWidth >= 1024
+          ? localStorage.getItem(HISTORY_OPEN_KEY) !== "false"
+          : false
+        : true,
+    conversations: [],
+    confirmClearHistory: false,
+    clearHistoryTimer: null,
 
     inspectorOpen: typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
     showScrollToBottom: false,
@@ -31,31 +44,6 @@ function agenticSearchApp() {
     docError: "",
     copiedDoc: false,
 
-    evalData: null,
-
-    starterPrompts: [
-      {
-        title: "Прямой вопрос по срокам",
-        tag: "FTS5 + BM25",
-        query: "В какой срок можно вернуть товар надлежащего качества?",
-      },
-      {
-        title: "Запрос с опечаткой",
-        tag: "Trigram fallback",
-        query: "Возврат подарочного сертефиката",
-      },
-      {
-        title: "Разговорный сленг",
-        tag: "Skill rewrite",
-        query: "Клиент потерял квитанцию, как оформить возврат без чека?",
-      },
-      {
-        title: "Сложное условие / B2B",
-        tag: "Verify thresholds",
-        query: "Работает ли правило 14 дней для юридических лиц?",
-      },
-    ],
-
     followUpSuggestions: [
       "Какие есть исключения?",
       "Суммируй условия по пунктам",
@@ -65,7 +53,222 @@ function agenticSearchApp() {
     async init() {
       document.documentElement.setAttribute("data-theme", this.theme);
       localStorage.setItem("fts5_thread_id", this.threadId);
+      this.loadConversations();
+      this.restoreActiveConversation();
       await this.loadHealthAndProfiles();
+    },
+
+    loadConversations() {
+      try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        if (!raw) {
+          this.conversations = [];
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          this.conversations = [];
+          return;
+        }
+        this.conversations = parsed
+          .filter(
+            (c) =>
+              c &&
+              typeof c.id === "string" &&
+              Array.isArray(c.messages) &&
+              c.messages.length > 0
+          )
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, MAX_SAVED_CONVERSATIONS);
+      } catch (err) {
+        console.error("Failed to load conversation history:", err);
+        this.conversations = [];
+      }
+    },
+
+    saveConversationsToStorage() {
+      let list = [...this.conversations]
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .slice(0, MAX_SAVED_CONVERSATIONS);
+
+      while (list.length > 0) {
+        try {
+          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list));
+          this.conversations = list;
+          return;
+        } catch (err) {
+          // Trim oldest threads if localStorage quota is tight.
+          if (list.length === 1) {
+            console.error("Failed to persist conversation:", err);
+            return;
+          }
+          list = list.slice(0, -1);
+        }
+      }
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+      this.conversations = [];
+    },
+
+    deriveThreadTitle(messages) {
+      const firstUser = (messages || []).find(
+        (m) => m && m.role === "user" && typeof m.text === "string" && m.text.trim()
+      );
+      if (!firstUser) return "Без названия";
+      const clean = firstUser.text.trim().replace(/\s+/g, " ");
+      return clean.length > 56 ? `${clean.slice(0, 56)}…` : clean;
+    },
+
+    persistCurrentThread() {
+      if (!this.messages || this.messages.length === 0) return;
+
+      const snapshotMessages = this.messages.map((m) => ({
+        ...m,
+        copied: false,
+      }));
+      const entry = {
+        id: this.threadId,
+        title: this.deriveThreadTitle(snapshotMessages),
+        profile: this.selectedProfile,
+        updatedAt: Date.now(),
+        messages: snapshotMessages,
+        loadedDocIds: [...this.loadedDocIds],
+        lastMetrics: { ...this.lastMetrics },
+      };
+
+      const remaining = this.conversations.filter((c) => c.id !== this.threadId);
+      this.conversations = [entry, ...remaining];
+      this.saveConversationsToStorage();
+    },
+
+    restoreActiveConversation() {
+      const existing = this.conversations.find((c) => c.id === this.threadId);
+      if (!existing) return;
+      this.applyConversationSnapshot(existing);
+    },
+
+    applyConversationSnapshot(conv) {
+      this.threadId = conv.id;
+      localStorage.setItem("fts5_thread_id", this.threadId);
+
+      if (conv.profile) {
+        this.selectedProfile = conv.profile;
+        localStorage.setItem("fts5_profile", this.selectedProfile);
+      }
+
+      this.messages = (conv.messages || []).map((m) => ({
+        ...m,
+        copied: false,
+      }));
+      this.loadedDocIds = Array.isArray(conv.loadedDocIds) ? [...conv.loadedDocIds] : [];
+      this.lastMetrics = conv.lastMetrics
+        ? { ...conv.lastMetrics }
+        : { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
+
+      const lastAssistant = [...this.messages]
+        .reverse()
+        .find((m) => m.role === "assistant" && Array.isArray(m.trace) && m.trace.length);
+      this.liveTrace = lastAssistant ? [...lastAssistant.trace] : [];
+      this.inspectedMsgId = lastAssistant ? lastAssistant.id : null;
+      this.showScrollToBottom = false;
+      this.scrollToBottom(false);
+
+      const allCitations = this.messages.flatMap((m) =>
+        Array.isArray(m.citations) ? m.citations : []
+      );
+      if (allCitations.length > 0) {
+        this.prefetchCitations([...new Set(allCitations)]);
+      }
+    },
+
+    toggleHistory() {
+      this.historyOpen = !this.historyOpen;
+      if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+        localStorage.setItem(HISTORY_OPEN_KEY, String(this.historyOpen));
+      }
+    },
+
+    selectConversation(convId) {
+      if (!convId || convId === this.threadId) {
+        if (typeof window !== "undefined" && window.innerWidth < 1024) {
+          this.historyOpen = false;
+        }
+        return;
+      }
+      this.stopStreaming();
+      this.persistCurrentThread();
+
+      const target = this.conversations.find((c) => c.id === convId);
+      if (target) {
+        this.applyConversationSnapshot(target);
+      }
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        this.historyOpen = false;
+      }
+    },
+
+    deleteConversation(convId) {
+      this.conversations = this.conversations.filter((c) => c.id !== convId);
+      if (this.conversations.length === 0) {
+        localStorage.removeItem(HISTORY_STORAGE_KEY);
+      } else {
+        this.saveConversationsToStorage();
+      }
+
+      if (convId === this.threadId) {
+        this.resetThreadView();
+      }
+    },
+
+    requestClearHistory() {
+      if (!this.confirmClearHistory) {
+        this.confirmClearHistory = true;
+        if (this.clearHistoryTimer) clearTimeout(this.clearHistoryTimer);
+        this.clearHistoryTimer = setTimeout(() => {
+          this.confirmClearHistory = false;
+        }, 3500);
+        return;
+      }
+
+      if (this.clearHistoryTimer) clearTimeout(this.clearHistoryTimer);
+      this.confirmClearHistory = false;
+      this.conversations = [];
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+      this.resetThreadView();
+    },
+
+    formatRelativeTime(ts) {
+      if (!ts) return "";
+      const diffMs = Date.now() - ts;
+      const diffMin = Math.floor(diffMs / 60000);
+      if (diffMin < 1) return "Только что";
+      if (diffMin < 60) return `${diffMin} мин`;
+
+      const date = new Date(ts);
+      const now = new Date();
+      const sameDay = date.toDateString() === now.toDateString();
+      if (sameDay) {
+        return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      }
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      if (date.toDateString() === yesterday.toDateString()) {
+        return "Вчера";
+      }
+      return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    },
+
+    resetThreadView() {
+      this.stopStreaming();
+      this.threadId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`;
+      localStorage.setItem("fts5_thread_id", this.threadId);
+      this.messages = [];
+      this.liveTrace = [];
+      this.inspectedMsgId = null;
+      this.loadedDocIds = [];
+      this.lastMetrics = { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
+      this.showScrollToBottom = false;
     },
 
     toggleTheme() {
@@ -106,22 +309,24 @@ function agenticSearchApp() {
     },
 
     onProfileChange() {
+      const nextProfile = this.selectedProfile;
+      if (this.messages.length > 0) {
+        const previousProfile = localStorage.getItem("fts5_profile") || nextProfile;
+        this.selectedProfile = previousProfile;
+        this.persistCurrentThread();
+        this.selectedProfile = nextProfile;
+      }
       localStorage.setItem("fts5_profile", this.selectedProfile);
-      this.newQuestion();
+      this.resetThreadView();
     },
 
     newQuestion() {
       this.stopStreaming();
-      this.threadId = crypto.randomUUID
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random()}`;
-      localStorage.setItem("fts5_thread_id", this.threadId);
-      this.messages = [];
-      this.liveTrace = [];
-      this.inspectedMsgId = null;
-      this.loadedDocIds = [];
-      this.lastMetrics = { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
-      this.showScrollToBottom = false;
+      this.persistCurrentThread();
+      this.resetThreadView();
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        this.historyOpen = false;
+      }
     },
 
     useStarter(text) {
@@ -278,6 +483,7 @@ function agenticSearchApp() {
 
       const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       this.messages.push({ id: `${msgId}-u`, role: "user", text });
+      this.persistCurrentThread();
       this.draft = "";
       const inputEl = document.getElementById("promptInput");
       if (inputEl) inputEl.style.height = "auto";
@@ -386,6 +592,7 @@ function agenticSearchApp() {
       } finally {
         this.isStreaming = false;
         this.abortController = null;
+        this.persistCurrentThread();
         this.scrollToBottom();
       }
     },
@@ -520,25 +727,6 @@ function agenticSearchApp() {
       this.accessCode = this.accessCodeDraft.trim();
       localStorage.setItem("fts5_access_code", this.accessCode);
       this.closeAuthModal();
-    },
-
-    async switchToEvals() {
-      this.activeTab = "evals";
-      if (!this.evalData) await this.loadLatestEval();
-    },
-
-    async loadLatestEval() {
-      try {
-        const res = await fetch("/api/evals/latest");
-        if (res.ok) this.evalData = await res.json();
-      } catch (err) {
-        console.error("Failed to load evals:", err);
-      }
-    },
-
-    formatPct(val) {
-      if (typeof val !== "number") return "—";
-      return `${(val * 100).toFixed(1)}%`;
     },
   };
 }

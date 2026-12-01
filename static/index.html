@@ -2,57 +2,69 @@
 <html lang="ru" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>fts5-agentic-search — Zero-Infra Agentic Knowledge Base</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>FTS5 Agentic — Zero-Infra поиск по базе знаний</title>
+  <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/inter-cyrillic-wght-normal.woff2" crossorigin />
   <script src="/static/vendor/tailwindcss.js"></script>
   <script defer src="/static/app.js"></script>
   <script defer src="/static/vendor/alpine.min.js"></script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body class="h-screen overflow-hidden flex flex-col" x-data="agenticSearchApp()" x-init="init()" x-cloak>
+<body class="sh-app-shell overflow-hidden flex flex-col" x-data="agenticSearchApp()" x-init="init()" x-cloak>
 
-  <!-- Top Minimal Header -->
-  <header class="shrink-0 h-13 border-b sh-border px-4 lg:px-6 flex items-center justify-between gap-3"
-          style="background-color: var(--background);">
-    <div class="flex items-center gap-3 min-w-0">
-      <div class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 font-mono text-[11px] font-bold"
-           style="background-color: var(--primary); color: var(--primary-foreground);">
-        F5
+  <!-- Modern Glass Header with Slogan -->
+  <header class="shrink-0 h-14 border-b sh-border sh-header px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 z-20">
+    <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+      <!-- Left History Sidebar Toggle -->
+      <button type="button"
+              @click="toggleHistory()"
+              class="sh-btn h-9 w-9 shrink-0 relative"
+              :class="historyOpen ? 'sh-btn-secondary' : 'sh-btn-ghost'"
+              title="История диалогов"
+              aria-label="История диалогов">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="2"/>
+          <path d="M9 3v18"/>
+        </svg>
+        <span x-show="conversations.length > 0 && !historyOpen"
+              class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+      </button>
+
+      <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 sh-brand-mark" aria-hidden="true">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="m20 20-3.5-3.5"/>
+          <path d="M11 8v6M8 11h6"/>
+        </svg>
       </div>
 
-      <div class="flex items-center gap-2 min-w-0">
-        <h1 class="text-sm font-semibold tracking-tight truncate">fts5-agentic-search</h1>
-        <span class="hidden sm:inline-flex items-center gap-1.5 sh-badge whitespace-nowrap shrink-0">
-          <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                :class="isStreaming ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'"></span>
-          <span x-text="isStreaming ? 'Выполняется' : 'SQLite FTS5'"></span>
-        </span>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <h1 class="text-sm font-semibold tracking-tight leading-none truncate">
+            FTS5 Agentic
+          </h1>
+          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border sh-border sh-text-muted whitespace-nowrap shrink-0"
+                style="background-color: var(--secondary);"
+                :title="isStreaming ? 'Агент выполняет поиск' : 'Локальный SQLite FTS5 готов'">
+            <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="isStreaming ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'"></span>
+            <span class="hidden sm:inline" x-text="isStreaming ? 'Поиск...' : 'SQLite FTS5'"></span>
+          </span>
+        </div>
+        <p class="text-[11px] leading-tight sh-text-muted truncate mt-0.5">
+          Zero-Infra поиск по базе знаний
+        </p>
       </div>
-
-      <!-- Segmented Tabs -->
-      <nav class="hidden md:inline-flex items-center p-0.5 rounded-lg ml-2 sh-muted" aria-label="Разделы">
-        <button type="button"
-                @click="activeTab = 'chat'"
-                class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
-                :style="activeTab === 'chat' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
-          Диалог
-        </button>
-        <button type="button"
-                @click="switchToEvals()"
-                class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
-                :style="activeTab === 'evals' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
-          Eval-табло
-        </button>
-      </nav>
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
       <!-- New Conversation -->
       <button type="button"
               @click="newQuestion()"
-              class="sh-btn sh-btn-outline h-8 px-2.5"
-              title="Начать новый тред">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-3"
+              title="Новый диалог"
+              aria-label="Новый диалог">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 5v14M5 12h14"/>
         </svg>
         <span class="hidden sm:inline">Новый диалог</span>
@@ -60,19 +72,23 @@
 
       <!-- Inspector Toggle -->
       <button type="button"
-              x-show="activeTab === 'chat'"
               @click="inspectorOpen = !inspectorOpen"
-              class="sh-btn h-8 px-2.5"
+              class="sh-btn h-9 w-9 sm:w-auto sm:px-3 relative"
               :class="inspectorOpen ? 'sh-btn-secondary' : 'sh-btn-outline'"
-              title="Панель трассировки и контекста">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              title="Трассировка и контекст"
+              aria-label="Трассировка и контекст">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect width="18" height="18" x="3" y="3" rx="2"/>
           <path d="M15 3v18"/>
         </svg>
         <span class="hidden sm:inline">Инспектор</span>
         <span x-show="loadedDocIds.length > 0"
-              class="font-mono text-[10px] px-1.5 py-0.5 rounded-full tabular-nums"
+              class="font-mono text-[10px] px-1.5 py-0.5 rounded-full tabular-nums hidden sm:inline-flex"
               style="background-color: var(--accent); color: var(--foreground);"
+              x-text="loadedDocIds.length"></span>
+        <span x-show="loadedDocIds.length > 0"
+              class="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full font-mono text-[10px] font-semibold flex items-center justify-center tabular-nums"
+              style="background-color: var(--primary); color: var(--primary-foreground);"
               x-text="loadedDocIds.length"></span>
       </button>
 
@@ -80,9 +96,10 @@
       <button type="button"
               x-show="authRequired"
               @click="openAuthModal()"
-              class="sh-btn sh-btn-outline h-8 px-2.5"
-              :title="accessCode ? 'Код доступа задан' : 'Требуется код доступа'">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-2.5"
+              :title="accessCode ? 'Код доступа задан' : 'Требуется код доступа'"
+              aria-label="Код доступа">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="7.5" cy="15.5" r="5.5"/>
           <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>
         </svg>
@@ -92,39 +109,114 @@
       <!-- Theme Switcher -->
       <button type="button"
               @click="toggleTheme()"
-              class="sh-btn sh-btn-ghost h-8 w-8"
+              class="sh-btn sh-btn-ghost h-9 w-9"
               :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'"
               aria-label="Переключить тему">
-        <svg x-show="theme === 'dark'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg x-show="theme === 'dark'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"/>
           <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
         </svg>
-        <svg x-show="theme === 'light'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg x-show="theme === 'light'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
         </svg>
       </button>
     </div>
   </header>
 
-  <!-- Mobile Segmented Bar -->
-  <div class="md:hidden shrink-0 border-b sh-border px-4 py-1.5 flex gap-1.5"
-       style="background-color: var(--background);">
-    <button type="button"
-            @click="activeTab = 'chat'"
-            class="flex-1 py-1.5 rounded-md text-xs font-medium cursor-pointer"
-            :style="activeTab === 'chat' ? 'background-color: var(--secondary); color: var(--foreground);' : 'color: var(--muted-foreground);'">
-      Диалог
-    </button>
-    <button type="button"
-            @click="switchToEvals()"
-            class="flex-1 py-1.5 rounded-md text-xs font-medium cursor-pointer"
-            :style="activeTab === 'evals' ? 'background-color: var(--secondary); color: var(--foreground);' : 'color: var(--muted-foreground);'">
-      Eval-табло
-    </button>
-  </div>
+  <!-- Workspace: Collapsible History + Conversation + Collapsible Inspector -->
+  <main class="flex-1 min-h-0 flex relative overflow-hidden">
 
-  <!-- TAB 1: Conversation + Collapsible Inspector -->
-  <main x-show="activeTab === 'chat'" class="flex-1 min-h-0 flex relative overflow-hidden">
+    <!-- Mobile Backdrop for History Drawer -->
+    <div x-show="historyOpen"
+         @click="historyOpen = false"
+         class="lg:hidden fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px]"></div>
+
+    <!-- Collapsible Left Sidebar: Conversation History -->
+    <aside x-show="historyOpen"
+           class="sh-drawer fixed lg:static inset-y-0 left-0 z-40 w-[min(300px,86vw)] lg:w-[264px] shrink-0 border-r sh-border flex flex-col min-h-0"
+           style="background-color: var(--card);">
+
+      <!-- History Header + New Chat -->
+      <div class="shrink-0 p-3 border-b sh-border flex items-center gap-2">
+        <button type="button"
+                @click="newQuestion()"
+                class="sh-btn sh-btn-outline h-9 flex-1 justify-start px-3">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+          <span>Новый диалог</span>
+        </button>
+
+        <button type="button"
+                @click="historyOpen = false"
+                class="lg:hidden sh-btn sh-btn-ghost h-9 w-9 shrink-0"
+                aria-label="Закрыть историю">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Saved Threads List -->
+      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-2 space-y-1">
+        <div class="px-2 py-1 flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider sh-text-muted">
+            Диалоги
+          </span>
+          <span x-show="conversations.length > 0"
+                class="font-mono text-[10px] sh-text-muted tabular-nums"
+                x-text="conversations.length"></span>
+        </div>
+
+        <template x-if="conversations.length === 0">
+          <div class="mx-1 mt-1 p-3.5 rounded-xl border border-dashed sh-border text-xs leading-relaxed sh-text-muted">
+            Здесь появятся ваши прошлые диалоги. Переключение между ними восстанавливает историю и кэш <span class="sh-inline-code">loaded_docs</span>.
+          </div>
+        </template>
+
+        <template x-for="conv in conversations" :key="conv.id">
+          <div class="group relative flex items-center gap-1 rounded-lg transition-colors"
+               :style="conv.id === threadId ? 'background-color: var(--accent);' : ''">
+            <button type="button"
+                    @click="selectConversation(conv.id)"
+                    class="flex-1 min-w-0 text-left px-2.5 py-2 rounded-lg hover:bg-[var(--accent)]/60 transition-colors cursor-pointer">
+              <div class="text-xs font-medium truncate pr-6"
+                   :style="conv.id === threadId ? 'color: var(--foreground);' : ''"
+                   x-text="conv.title"></div>
+              <div class="flex items-center gap-1.5 mt-0.5 text-[10px] sh-text-muted font-mono">
+                <span class="truncate max-w-[90px]" x-text="conv.profile"></span>
+                <span>·</span>
+                <span x-text="formatRelativeTime(conv.updatedAt)"></span>
+              </div>
+            </button>
+
+            <button type="button"
+                    @click.stop="deleteConversation(conv.id)"
+                    class="absolute right-1.5 top-1/2 -translate-y-1/2 sh-btn sh-btn-ghost h-7 w-7 opacity-75 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                    title="Удалить диалог"
+                    aria-label="Удалить диалог">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18"/>
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <!-- History Footer -->
+      <div class="shrink-0 border-t sh-border px-3 py-2.5 flex items-center justify-between gap-2 text-[11px] sh-text-muted"
+           style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
+        <span class="truncate">Локально в браузере</span>
+        <button type="button"
+                x-show="conversations.length > 0"
+                @click="requestClearHistory()"
+                class="sh-btn h-7 px-2 text-[11px]"
+                :class="confirmClearHistory ? 'sh-badge-error' : 'sh-btn-ghost'"
+                x-text="confirmClearHistory ? 'Подтвердить?' : 'Очистить'"></button>
+      </div>
+    </aside>
 
     <!-- Main Conversation Column -->
     <section class="flex-1 min-w-0 flex flex-col min-h-0 relative">
@@ -133,59 +225,39 @@
       <div id="messageFeed"
            @scroll="onFeedScroll($event)"
            @click="handleMessageClick($event)"
-           class="flex-1 min-h-0 overflow-y-auto thin-scroll px-4 sm:px-6 lg:px-10 py-6">
+           class="flex-1 min-h-0 overflow-y-auto thin-scroll px-3.5 sm:px-6 lg:px-10 py-5 flex flex-col">
 
-        <!-- Empty State + Suggestion Grid -->
+        <!-- Clean Centered Empty State -->
         <template x-if="messages.length === 0 && !isStreaming">
-          <div class="max-w-2xl mx-auto pt-4 sm:pt-14 pb-4 space-y-6 sm:space-y-8 fade-slide-in">
-            <div class="space-y-3">
-              <div class="inline-flex items-center gap-2 sh-badge">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <ellipse cx="12" cy="5" rx="9" ry="3"/>
-                  <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
-                  <path d="M3 12a9 3 0 0 0 18 0"/>
-                </svg>
-                <span>Zero-Infra · SQLite FTS5 + LangGraph</span>
-              </div>
-              <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">
-                Чем помочь по базе знаний?
-              </h2>
-              <p class="text-sm leading-relaxed sh-text-muted max-w-xl">
-                Агент перефразирует сленг через доменный <span class="sh-inline-code">SKILL.md</span>, делает до 3 шагов поиска с trigram-защитой от опечаток и отвечает строго по документам со ссылками.
-              </p>
+          <div class="max-w-xl w-full mx-auto my-auto py-8 text-center space-y-4 fade-slide-in">
+            <div class="inline-flex items-center gap-2 sh-badge mx-auto">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+                <path d="M3 12a9 3 0 0 0 18 0"/>
+              </svg>
+              <span>SQLite FTS5 · LangGraph · Zero-Infra</span>
             </div>
 
-            <!-- AI Elements: Suggestion Cards -->
-            <div class="space-y-2.5">
-              <div class="text-xs font-medium sh-text-muted">Примеры запросов</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <template x-for="starter in starterPrompts" :key="starter.title">
-                  <button type="button"
-                          @click="useStarter(starter.query)"
-                          class="text-left p-3.5 rounded-xl sh-card hover:border-[var(--border-strong)] transition-colors cursor-pointer group flex flex-col justify-between gap-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-medium" x-text="starter.title"></span>
-                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded sh-muted sh-text-muted"
-                            x-text="starter.tag"></span>
-                    </div>
-                    <p class="text-xs leading-relaxed sh-text-muted group-hover:text-[var(--foreground)] transition-colors"
-                       x-text="starter.query"></p>
-                  </button>
-                </template>
-              </div>
-            </div>
+            <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">
+              Спросите по базе знаний
+            </h2>
+
+            <p class="text-sm leading-relaxed sh-text-muted max-w-md mx-auto">
+              Многошаговый поиск с лемматизацией, защитой от опечаток и ответами строго по документам со ссылками <span class="sh-inline-code">[#id]</span>.
+            </p>
           </div>
         </template>
 
         <!-- Conversation Thread -->
-        <div class="max-w-3xl mx-auto space-y-6 pb-4">
+        <div x-show="messages.length > 0 || isStreaming" class="max-w-3xl w-full mx-auto space-y-5 pb-4">
           <template x-for="msg in messages" :key="msg.id">
             <div class="fade-slide-in">
 
               <!-- User Message -->
               <template x-if="msg.role === 'user'">
                 <div class="flex justify-end">
-                  <div class="max-w-[85%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-sm text-sm leading-relaxed border sh-border"
+                  <div class="max-w-[88%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-sm text-sm leading-relaxed border sh-border break-words"
                        style="background-color: var(--secondary); color: var(--secondary-foreground);"
                        x-text="msg.text"></div>
                 </div>
@@ -193,7 +265,7 @@
 
               <!-- Assistant Message (AI Elements Composition) -->
               <template x-if="msg.role === 'assistant'">
-                <div class="flex items-start gap-3">
+                <div class="flex items-start gap-2.5 sm:gap-3">
                   <!-- Assistant Avatar -->
                   <div class="w-7 h-7 rounded-lg shrink-0 mt-0.5 flex items-center justify-center border sh-border font-mono text-[10px] font-semibold"
                        style="background-color: var(--secondary); color: var(--foreground);">
@@ -286,7 +358,7 @@
                     </template>
 
                     <!-- 3. Answer Body with Inline Citations -->
-                    <div class="text-sm leading-7 whitespace-pre-wrap break-words"
+                    <div class="text-[15px] sm:text-sm leading-7 whitespace-pre-wrap break-words"
                          x-html="renderAnswer(msg.text)"></div>
 
                     <!-- 4. NOT_FOUND Tried Queries -->
@@ -327,7 +399,7 @@
                                     class="text-left px-2.5 py-1.5 rounded-lg sh-card hover:border-[var(--border-strong)] transition-colors cursor-pointer inline-flex items-center gap-2 max-w-full">
                               <span class="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded sh-muted shrink-0"
                                     x-text="`#${did}`"></span>
-                              <span class="text-xs truncate max-w-[240px]"
+                              <span class="text-xs truncate max-w-[200px] sm:max-w-[240px]"
                                     x-text="getCachedDoc(did)?.title || `Документ #${did}`"></span>
                             </button>
                           </template>
@@ -337,10 +409,10 @@
 
                     <!-- 6. MessageActions Toolbar & Status -->
                     <div class="pt-1 flex items-center justify-between gap-2 flex-wrap">
-                      <div class="flex items-center gap-1">
+                      <div class="flex items-center gap-1 flex-wrap">
                         <button type="button"
                                 @click="copyMessage(msg)"
-                                class="sh-btn sh-btn-ghost h-7 px-2"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
                                 title="Копировать ответ">
                           <svg x-show="!msg.copied" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
@@ -356,7 +428,7 @@
                                 x-show="msg.userQuery"
                                 @click="retryMessage(msg)"
                                 :disabled="isStreaming"
-                                class="sh-btn sh-btn-ghost h-7 px-2"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
                                 title="Повторить запрос">
                           <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
@@ -368,7 +440,7 @@
                         <button type="button"
                                 x-show="msg.trace && msg.trace.length"
                                 @click="inspectMessage(msg)"
-                                class="sh-btn sh-btn-ghost h-7 px-2"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
                                 title="Показать трассировку в Инспекторе">
                           <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
@@ -405,7 +477,7 @@
                   <button type="button"
                           x-show="msg.userQuery"
                           @click="retryMessage(msg)"
-                          class="sh-btn sh-btn-outline h-7 px-2.5 shrink-0">
+                          class="sh-btn sh-btn-outline h-8 px-2.5 shrink-0">
                     Повторить
                   </button>
                 </div>
@@ -415,7 +487,7 @@
           </template>
 
           <!-- Live Streaming Chain of Thought -->
-          <div x-show="isStreaming" class="flex items-start gap-3 fade-slide-in">
+          <div x-show="isStreaming" class="flex items-start gap-2.5 sm:gap-3 fade-slide-in">
             <div class="w-7 h-7 rounded-lg shrink-0 mt-0.5 flex items-center justify-center border sh-border font-mono text-[10px] font-semibold"
                  style="background-color: var(--secondary); color: var(--foreground);">
               F5
@@ -457,7 +529,7 @@
            class="pointer-events-none absolute bottom-36 left-0 right-0 flex justify-center z-10 fade-slide-in">
         <button type="button"
                 @click="scrollToBottom(true)"
-                class="pointer-events-auto h-8 w-8 rounded-full sh-card flex items-center justify-center hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                class="pointer-events-auto h-9 w-9 rounded-full sh-card flex items-center justify-center hover:bg-[var(--accent)] transition-colors cursor-pointer"
                 title="Прокрутить вниз"
                 aria-label="Прокрутить вниз">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -466,18 +538,17 @@
         </button>
       </div>
 
-      <!-- Prompt Input Dock (AI Elements PromptInput + Contextual Suggestions) -->
-      <div class="shrink-0 px-4 sm:px-6 lg:px-10 pb-4 pt-2"
-           style="background-color: var(--background);">
-        <div class="max-w-3xl mx-auto space-y-2.5">
+      <!-- Prompt Input Dock -->
+      <div class="shrink-0 px-3.5 sm:px-6 lg:px-10 pt-2 sh-composer-dock">
+        <div class="max-w-3xl mx-auto space-y-2">
 
-          <!-- Follow-up Suggestion Pills when thread has loaded_docs -->
+          <!-- Contextual Follow-up Pills when thread has loaded_docs -->
           <div x-show="messages.length > 0 && loadedDocIds.length > 0 && !isStreaming"
                class="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
             <template x-for="sug in followUpSuggestions" :key="sug">
               <button type="button"
                       @click="useStarter(sug)"
-                      class="shrink-0 px-3 py-1 rounded-full text-xs border sh-border hover:bg-[var(--accent)] transition-colors cursor-pointer sh-text-muted hover:text-[var(--foreground)]"
+                      class="shrink-0 px-3 py-1.5 rounded-full text-xs border sh-border hover:bg-[var(--accent)] transition-colors cursor-pointer sh-text-muted hover:text-[var(--foreground)]"
                       x-text="sug"></button>
             </template>
           </div>
@@ -490,15 +561,15 @@
                         @keydown.enter.prevent="if (!$event.shiftKey) sendMessage()"
                         @input="autoGrow($event.target)"
                         rows="1"
-                        placeholder="Спросите по базе знаний или уточните ответ..."
-                        class="w-full bg-transparent px-1.5 py-1 text-sm leading-5 resize-none overflow-y-auto thin-scroll max-h-40 focus:outline-none placeholder:text-[var(--muted-foreground)]"
+                        placeholder="Введите вопрос по базе знаний..."
+                        class="w-full bg-transparent px-1.5 py-1 text-base sm:text-sm leading-6 sm:leading-5 resize-none overflow-y-auto thin-scroll max-h-40 focus:outline-none placeholder:text-[var(--muted-foreground)]"
                         :disabled="isStreaming"></textarea>
 
               <!-- Bottom PromptInput Toolbar -->
-              <div class="flex items-center justify-between gap-2 pt-1 border-t sh-border">
-                <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <div class="flex items-center justify-between gap-2 pt-1.5 border-t sh-border">
+                <div class="flex items-center gap-1.5 min-w-0">
                   <!-- Profile Selector inside PromptInput -->
-                  <div class="inline-flex items-center gap-1 px-2 h-7 rounded-lg sh-muted">
+                  <div class="inline-flex items-center gap-1.5 px-2 h-8 rounded-lg sh-muted min-w-0 max-w-[165px] sm:max-w-none">
                     <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <ellipse cx="12" cy="5" rx="9" ry="3"/>
                       <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
@@ -507,7 +578,7 @@
                     <select id="profileSelect"
                             x-model="selectedProfile"
                             @change="onProfileChange()"
-                            class="bg-transparent text-xs font-medium focus:outline-none cursor-pointer pr-1">
+                            class="bg-transparent text-xs font-medium focus:outline-none cursor-pointer truncate pr-1">
                       <template x-if="profiles.length === 0">
                         <option value="support">support (нет БД)</option>
                       </template>
@@ -520,19 +591,20 @@
                   <!-- Context Pill (AI Elements Context) -->
                   <button type="button"
                           @click="inspectorOpen = true"
-                          class="sh-btn sh-btn-ghost h-7 px-2 font-mono text-[11px] tabular-nums"
+                          class="sh-btn sh-btn-ghost h-8 px-2 font-mono text-[11px] tabular-nums shrink-0"
                           title="Открыть кэш loaded_docs и метрики">
-                    <span class="w-1.5 h-1.5 rounded-full"
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0"
                           :class="loadedDocIds.length > 0 ? 'bg-emerald-500' : 'bg-zinc-500'"></span>
-                    <span x-text="`Контекст: ${loadedDocIds.length} док.`"></span>
+                    <span class="hidden sm:inline" x-text="`Контекст: ${loadedDocIds.length} док.`"></span>
+                    <span class="sm:hidden" x-text="`${loadedDocIds.length} док.`"></span>
                     <span x-show="lastMetrics.tokens > 0"
-                          class="hidden sm:inline sh-text-muted"
+                          class="hidden md:inline sh-text-muted"
                           x-text="`· ${lastMetrics.tokens} tok`"></span>
                   </button>
                 </div>
 
                 <div class="flex items-center gap-2 shrink-0">
-                  <span class="hidden sm:inline text-[11px] sh-text-muted">
+                  <span class="hidden md:inline text-[11px] sh-text-muted">
                     Enter — отправить
                   </span>
 
@@ -540,7 +612,7 @@
                   <button x-show="isStreaming"
                           type="button"
                           @click="stopStreaming()"
-                          class="h-8 w-8 rounded-lg sh-btn sh-btn-secondary"
+                          class="h-9 w-9 rounded-lg sh-btn sh-btn-secondary"
                           title="Остановить поиск"
                           aria-label="Остановить поиск">
                     <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -552,7 +624,7 @@
                   <button x-show="!isStreaming"
                           type="submit"
                           :disabled="!draft.trim()"
-                          class="h-8 w-8 rounded-lg sh-btn sh-btn-primary"
+                          class="h-9 w-9 rounded-lg sh-btn sh-btn-primary"
                           title="Отправить"
                           aria-label="Отправить">
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -575,7 +647,7 @@
 
     <!-- Collapsible Inspector Sidebar / Drawer (Trace + Telemetry + Context) -->
     <aside x-show="inspectorOpen"
-           class="fixed xl:static inset-y-0 right-0 z-40 w-[340px] sm:w-[380px] max-w-[90vw] shrink-0 border-l sh-border flex flex-col min-h-0"
+           class="sh-drawer fixed xl:static inset-y-0 right-0 z-40 w-[min(360px,90vw)] sm:w-[380px] shrink-0 border-l sh-border flex flex-col min-h-0"
            style="background-color: var(--card);">
 
       <!-- Inspector Header & Telemetry -->
@@ -589,9 +661,9 @@
           </div>
           <button type="button"
                   @click="inspectorOpen = false"
-                  class="sh-btn sh-btn-ghost h-7 w-7"
+                  class="sh-btn sh-btn-ghost h-8 w-8"
                   aria-label="Закрыть инспектор">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 6 6 18M6 6l12 12"/>
             </svg>
           </button>
@@ -672,7 +744,7 @@
 
       <!-- Loaded Docs Rail (Thread Context) -->
       <div class="shrink-0 border-t sh-border p-4 space-y-2.5"
-           style="background-color: var(--background);">
+           style="background-color: var(--background); padding-bottom: max(1rem, env(safe-area-inset-bottom));">
         <div class="flex items-center justify-between">
           <span class="text-[11px] font-semibold uppercase tracking-wider sh-text-muted">
             loaded_docs треда
@@ -703,80 +775,12 @@
     </aside>
   </main>
 
-  <!-- TAB 2: Golden Eval Dashboard -->
-  <section x-show="activeTab === 'evals'" class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 sm:p-8">
-    <div class="max-w-5xl mx-auto space-y-6">
-      <div class="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 class="text-lg font-semibold tracking-tight">Eval-табло (Golden Eval)</h2>
-          <p class="text-xs mt-1 sh-text-muted">
-            Сравнение прямого поиска Raw FTS5 (Baseline) и многошагового агента LangGraph.
-          </p>
-        </div>
-        <button type="button"
-                @click="loadLatestEval()"
-                class="sh-btn sh-btn-outline h-8 px-3">
-          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-            <path d="M3 3v5h5"/>
-          </svg>
-          <span>Обновить отчёт</span>
-        </button>
-      </div>
-
-      <template x-if="!evalData || !evalData.available">
-        <div class="p-8 rounded-2xl sh-card text-center space-y-3">
-          <div class="text-sm font-semibold">Отчёт Golden Eval пока отсутствует</div>
-          <p class="text-xs max-w-lg mx-auto leading-relaxed sh-text-muted"
-             x-text="evalData?.message || 'Соберите evals/golden_dataset.json и запустите прогон.'"></p>
-          <pre class="inline-block px-4 py-2 rounded-lg sh-muted font-mono text-xs overflow-x-auto max-w-full">uv run python -m evals.run --profile support --dataset evals/golden_dataset.json</pre>
-        </div>
-      </template>
-
-      <template x-if="evalData && evalData.available">
-        <div class="space-y-6">
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div class="p-4 rounded-xl sh-card">
-              <div class="text-xs sh-text-muted">Recall@3 (Agentic)</div>
-              <div class="text-2xl font-mono font-semibold tabular-nums mt-1"
-                   style="color: var(--status-success);"
-                   x-text="formatPct(evalData.agentic?.recall_at_3)"></div>
-            </div>
-            <div class="p-4 rounded-xl sh-card">
-              <div class="text-xs sh-text-muted">Recall@3 (Raw FTS5)</div>
-              <div class="text-2xl font-mono font-semibold tabular-nums mt-1"
-                   x-text="formatPct(evalData.baseline?.recall_at_3)"></div>
-            </div>
-            <div class="p-4 rounded-xl sh-card">
-              <div class="text-xs sh-text-muted">Abstention Accuracy</div>
-              <div class="text-2xl font-mono font-semibold tabular-nums mt-1"
-                   x-text="formatPct(evalData.agentic?.abstention_accuracy)"></div>
-            </div>
-            <div class="p-4 rounded-xl sh-card">
-              <div class="text-xs sh-text-muted">Латентность p50</div>
-              <div class="text-2xl font-mono font-semibold tabular-nums mt-1"
-                   x-text="evalData.agentic?.p50_ms ? `${Math.round(evalData.agentic.p50_ms)} ms` : '—'"></div>
-            </div>
-          </div>
-
-          <div class="rounded-2xl sh-card overflow-hidden">
-            <div class="px-4 py-2.5 border-b sh-border text-xs font-medium sh-text-muted">
-              Полный JSON-отчёт (evals/results/latest.json)
-            </div>
-            <pre class="p-4 text-xs font-mono overflow-x-auto thin-scroll"
-                 x-text="JSON.stringify(evalData, null, 2)"></pre>
-          </div>
-        </div>
-      </template>
-    </div>
-  </section>
-
   <!-- Native Document Inspector Dialog -->
   <dialog id="docModal"
           class="sh-dialog"
           @click="if ($event.target === $el) $el.close()">
     <div class="flex flex-col max-h-[85vh]">
-      <div class="shrink-0 px-5 py-4 border-b sh-border flex items-start justify-between gap-4">
+      <div class="shrink-0 px-4 sm:px-5 py-4 border-b sh-border flex items-start justify-between gap-4">
         <div class="min-w-0 space-y-1">
           <div class="flex items-center gap-2">
             <span class="font-mono text-xs font-semibold px-2 py-0.5 rounded-md sh-muted"
@@ -798,7 +802,7 @@
         </button>
       </div>
 
-      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-5 space-y-4">
+      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 sm:p-5 space-y-4">
         <template x-if="docLoading">
           <p class="text-xs sh-text-muted">Загружаю полный текст документа...</p>
         </template>
@@ -817,10 +821,10 @@
         </template>
       </div>
 
-      <div class="shrink-0 px-5 py-3 border-t sh-border flex items-center justify-between text-xs">
-        <span class="sh-text-muted font-mono text-[11px]"
+      <div class="shrink-0 px-4 sm:px-5 py-3 border-t sh-border flex items-center justify-between gap-2 text-xs">
+        <span class="sh-text-muted font-mono text-[11px] truncate"
               x-text="activeDoc ? `Обновлено: ${activeDoc.updated_at}` : ''"></span>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 shrink-0">
           <button type="button"
                   x-show="activeDoc"
                   @click="copyDocBody()"
@@ -845,7 +849,7 @@
     <form @submit.prevent="saveAccessCode()" class="p-5 space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="text-sm font-semibold">Код доступа к демо-витрине</h3>
-        <button type="button" @click="closeAuthModal()" class="sh-btn sh-btn-ghost h-7 w-7" aria-label="Закрыть">
+        <button type="button" @click="closeAuthModal()" class="sh-btn sh-btn-ghost h-8 w-8" aria-label="Закрыть">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 6 6 18M6 6l12 12"/>
           </svg>
@@ -857,13 +861,13 @@
       <input type="password"
              x-model="accessCodeDraft"
              placeholder="Введите X-Access-Code"
-             class="w-full h-9 px-3 rounded-lg text-sm sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+             class="w-full h-10 px-3 rounded-lg text-base sm:text-sm sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
       <div class="flex justify-end gap-2">
         <button type="button"
                 @click="closeAuthModal()"
-                class="sh-btn sh-btn-outline h-8 px-3">Отмена</button>
+                class="sh-btn sh-btn-outline h-9 px-3">Отмена</button>
         <button type="submit"
-                class="sh-btn sh-btn-primary h-8 px-4">
+                class="sh-btn sh-btn-primary h-9 px-4">
           Сохранить
         </button>
       </div>
