@@ -23,19 +23,29 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import (
+    delete_document,
     delete_documents_by_source,
     get_connection,
+    get_document_admin,
     get_tg_session,
     init_checkpoints_db,
+    init_knowledge_db,
+    insert_document,
+    list_documents_admin,
     list_sources,
+    update_document,
     upsert_tg_session,
 )
 from app.graph import AgentRunner
 from app.importer import SUPPORTED_IMPORT_EXTENSIONS, import_file_to_db
 from app.schemas import (
+    AdminDocumentItem,
+    AdminDocumentListResponse,
+    AdminDocumentWriteRequest,
     BatchImportResponse,
     ChatRequest,
     ChatResponse,
+    DocumentInput,
     DocumentRecord,
     ImportReport,
     LLMStatusResponse,
@@ -50,7 +60,7 @@ from app.schemas import (
     TokenUsage,
     TraceEvent,
 )
-from app.search import get_documents
+from app.search import get_documents, lemmatize_text
 from app.skill_generator import generate_skill_markdown
 
 _PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -695,6 +705,138 @@ def create_app(
             sampled_docs=sampled_docs,
             usage=usage,
         )
+
+    def _to_doc_input(payload: AdminDocumentWriteRequest) -> DocumentInput:
+        cleaned_cats = [c.strip() for c in payload.categories if c.strip()]
+        cat_str = payload.category.strip() or ", ".join(cleaned_cats) or "general"
+        return DocumentInput(
+            title=payload.title.strip(),
+            body=payload.body.strip(),
+            category=cat_str,
+            categories=cleaned_cats,
+            tags=payload.tags.strip(),
+            source_file=payload.source_file.strip() or "manual",
+        )
+
+    @fastapi_app.get(
+        "/api/profiles/{profile}/documents",
+        response_model=AdminDocumentListResponse,
+    )
+    def list_profile_documents_admin(
+        profile: str,
+        request: Request,
+        q: str = "",
+        category: str = "",
+        source_file: str = "",
+        limit: int = 25,
+        offset: int = 0,
+        x_admin_code: str | None = Header(default=None),
+    ) -> AdminDocumentListResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        clamped_limit = max(1, min(limit, 100))
+        clamped_offset = max(0, offset)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            return AdminDocumentListResponse(
+                profile=safe_profile,
+                total=0,
+                limit=clamped_limit,
+                offset=clamped_offset,
+                categories=[],
+                items=[],
+            )
+        init_knowledge_db(db_path)
+        with get_connection(db_path) as conn:
+            items, total, categories = list_documents_admin(
+                conn,
+                q=q,
+                category=category,
+                source_file=source_file,
+                limit=clamped_limit,
+                offset=clamped_offset,
+            )
+        return AdminDocumentListResponse(
+            profile=safe_profile,
+            total=total,
+            limit=clamped_limit,
+            offset=clamped_offset,
+            categories=categories,
+            items=items,
+        )
+
+    @fastapi_app.post(
+        "/api/profiles/{profile}/documents",
+        response_model=AdminDocumentItem,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_profile_document_admin(
+        profile: str,
+        payload: AdminDocumentWriteRequest,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> AdminDocumentItem:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        init_knowledge_db(db_path)
+        doc_input = _to_doc_input(payload)
+        with get_connection(db_path) as conn:
+            doc_id = insert_document(conn, doc_input, lemmatize_text)
+            created = get_document_admin(conn, doc_id)
+        assert created is not None
+        return created
+
+    @fastapi_app.put(
+        "/api/profiles/{profile}/documents/{doc_id}",
+        response_model=AdminDocumentItem,
+    )
+    def update_profile_document_admin(
+        profile: str,
+        doc_id: int,
+        payload: AdminDocumentWriteRequest,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> AdminDocumentItem:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            raise HTTPException(status_code=404, detail=f"Profile '{safe_profile}' not found.")
+        init_knowledge_db(db_path)
+        doc_input = _to_doc_input(payload)
+        with get_connection(db_path) as conn:
+            updated_ok = update_document(conn, doc_id, doc_input, lemmatize_text)
+            if not updated_ok:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Document #{doc_id} not found in '{safe_profile}'.",
+                )
+            item = get_document_admin(conn, doc_id)
+        assert item is not None
+        return item
+
+    @fastapi_app.delete("/api/profiles/{profile}/documents/{doc_id}")
+    def delete_profile_document_admin(
+        profile: str,
+        doc_id: int,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        safe_profile = _validate_profile_name(profile)
+        db_path = app_settings.profile_db_path(safe_profile)
+        if not db_path.exists():
+            raise HTTPException(status_code=404, detail=f"Profile '{safe_profile}' not found.")
+        with get_connection(db_path) as conn:
+            removed = delete_document(conn, doc_id)
+            if not removed:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Document #{doc_id} not found in '{safe_profile}'.",
+                )
+            total_in_db = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+        return {"deleted": True, "id": doc_id, "total_in_db": total_in_db}
 
     return fastapi_app
 

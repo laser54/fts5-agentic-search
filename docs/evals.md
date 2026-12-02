@@ -22,7 +22,7 @@
 |---|---|---|
 | **Baseline (Raw FTS5)** | Прямой поиск по запросу пользователя в `documents_fts` с весами BM25 `(10.0, 6.0, 2.0, 1.0)` и отбором top-3 без переформулировок, диалога и LLM | Нижняя граница качества и скорости (измерение «Было») |
 | **Agentic Search (FTS5 + LangGraph + SKILL.md)** | Полный граф с `Route & Rewrite`, `loaded_docs`, декомпозицией, fallback на `trigram` и `list_catalog`, проверкой порогов/конфликтов и строгим `NOT_FOUND` | Целевая система (измерение «Стало») |
-| **Legacy Vector RAG (опционально)** | Импортируемый исторический срез замеров классической связки (облачная векторная БД + embeddings + внешний reranker) | Референс стоимости, латентности и `Recall@3` |
+| **Legacy Vector RAG (опционально)** | Референсная архитектура с векторной БД (Pinecone), embeddings и внешним reranker-ом ([Assist Craft Q&A](https://github.com/laser54/assist-craft-qna)) | Референс стоимости, латентности и `Recall@3` |
 
 ---
 

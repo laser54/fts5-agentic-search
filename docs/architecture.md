@@ -277,6 +277,8 @@ flowchart TD
 | `POST /api/admin/verify` | Проверка `X-Admin-Code` (с rate limit от перебора) | `{"ok": true}` |
 | `POST /api/profiles/{profile}/import` | Админская загрузка `.xlsx/.xlsm/.csv/.pdf/.docx/.md/.txt/.jsonl` (`X-Admin-Code`) | Multipart `files[]`, `overwrite`, `default_category` -> `BatchImportResponse` |
 | `GET` / `DELETE /api/profiles/{profile}/sources` | Список загруженных источников и удаление документов по `source_file` (`X-Admin-Code`) | `SourceFileInfo[]` / `{"deleted": N, "total_in_db": M}` |
+| `GET` / `POST /api/profiles/{profile}/documents` | Поиск, фильтрация и создание записей в БД профиля (`X-Admin-Code`) | `AdminDocumentListResponse` / `AdminDocumentWriteRequest` -> `AdminDocumentItem` |
+| `PUT` / `DELETE /api/profiles/{profile}/documents/{doc_id}` | Редактирование и удаление записи с пересчётом лемм и FTS5 (`X-Admin-Code`) | `AdminDocumentItem` / `{"deleted": true, "id": doc_id, "total_in_db": M}` |
 | `GET` / `PUT /api/profiles/{profile}/skill` | Чтение и редактирование `skills/<profile>-qa/SKILL.md` (`X-Admin-Code`) | `profile`, `exists`, `path`, `content` |
 | `POST /api/profiles/{profile}/skill/generate` | ИИ-генерация черновика `SKILL.md` по сэмплу документов БЗ (`X-Admin-Code`) | `user_notes` -> `content`, `sampled_docs`, `usage` |
 

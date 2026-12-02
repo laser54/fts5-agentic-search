@@ -429,3 +429,102 @@ def test_llm_status_endpoint_and_admin_rate_limit(tmp_path: Path) -> None:
             assert blocked.status_code == 429
     finally:
         runner.close()
+
+
+def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    settings.admin_access_code = "db-editor-secret"
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+    headers = {"X-Admin-Code": "db-editor-secret"}
+    try:
+        with TestClient(app) as client:
+            # Unauthorized requests must fail
+            assert client.get("/api/profiles/support/documents").status_code == 401
+            assert (
+                client.post(
+                    "/api/profiles/support/documents",
+                    json={"title": "Нет прав", "body": "Текст"},
+                ).status_code
+                == 401
+            )
+
+            # Create new record with multi-categories
+            created = client.post(
+                "/api/profiles/support/documents",
+                headers=headers,
+                json={
+                    "title": "Как отозвать доверенность в кабинете",
+                    "body": "Нажмите Действия -> Отозвать доверенность и подпишите заявку.",
+                    "categories": ["Права и доступ", "Работа с УКЭП"],
+                    "tags": "доверенность, отзыв",
+                    "source_file": "manual",
+                },
+            )
+            assert created.status_code == 201
+            created_doc = created.json()
+            doc_id = created_doc["id"]
+            assert created_doc["categories"] == ["Права и доступ", "Работа с УКЭП"]
+
+            # Immediate searchability via FTS5 after creation
+            from app.search import search_fts5
+
+            with get_connection(settings.profile_db_path("support")) as conn:
+                hits = search_fts5(conn, ["отозвать доверенность"], category="Работа с УКЭП")
+                assert any(h.id == doc_id for h in hits)
+
+            # Filter by q and category
+            listed = client.get(
+                "/api/profiles/support/documents",
+                headers=headers,
+                params={"q": "доверенность", "category": "Работа с УКЭП"},
+            )
+            assert listed.status_code == 200
+            payload = listed.json()
+            assert payload["total"] == 1
+            assert payload["items"][0]["id"] == doc_id
+            assert "Права и доступ" in payload["categories"]
+
+            # Update title/body/categories and verify FTS5 + document_categories reindex
+            updated = client.put(
+                f"/api/profiles/support/documents/{doc_id}",
+                headers=headers,
+                json={
+                    "title": "Обновлённый регламент замены сертификата",
+                    "body": "Для замены сертификата сформируйте заявку в СУЗ.",
+                    "categories": ["Криптография"],
+                    "tags": "сертификат, СУЗ",
+                    "source_file": "manual",
+                },
+            )
+            assert updated.status_code == 200
+            assert updated.json()["categories"] == ["Криптография"]
+
+            with get_connection(settings.profile_db_path("support")) as conn:
+                new_hits = search_fts5(conn, ["замена сертификата"], category="Криптография")
+                assert any(h.id == doc_id for h in new_hits)
+                old_hits = search_fts5(conn, ["отозвать доверенность"], category="Работа с УКЭП")
+                assert not any(h.id == doc_id for h in old_hits)
+
+            # Delete record and confirm 404 on missing doc
+            deleted = client.delete(
+                f"/api/profiles/support/documents/{doc_id}",
+                headers=headers,
+            )
+            assert deleted.status_code == 200
+            assert deleted.json()["deleted"] is True
+
+            assert (
+                client.delete(
+                    f"/api/profiles/support/documents/{doc_id}",
+                    headers=headers,
+                ).status_code
+                == 404
+            )
+    finally:
+        runner.close()

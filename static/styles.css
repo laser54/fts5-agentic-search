@@ -327,6 +327,41 @@ pre {
   border: 1px solid var(--border);
 }
 
+/* Compact answer prose spacing (readable and dense on mobile & desktop) */
+.sh-answer-body {
+  font-size: 0.875rem;
+  line-height: 1.46;
+}
+
+.sh-answer-body p + p {
+  margin-top: 0.4rem;
+}
+
+.sh-answer-body ul,
+.sh-answer-body ol {
+  margin: 0.3rem 0;
+  padding-left: 1.25rem;
+}
+
+.sh-answer-body ul {
+  list-style: disc;
+}
+
+.sh-answer-body ol {
+  list-style: decimal;
+}
+
+.sh-answer-body li + li {
+  margin-top: 0.18rem;
+}
+
+@media (max-width: 639px) {
+  .sh-answer-body {
+    font-size: 0.875rem;
+    line-height: 1.42;
+  }
+}
+
 /* Prompt Input Composer */
 .sh-composer {
   background-color: var(--card);
@@ -393,6 +428,11 @@ dialog.sh-dialog {
   width: 100%;
   max-height: min(88dvh, 820px);
   overscroll-behavior: contain;
+}
+
+dialog.sh-dialog.sh-dialog-wide {
+  max-width: min(1120px, calc(100vw - 1.25rem));
+  max-height: min(92dvh, 880px);
 }
 
 .sh-dropzone {

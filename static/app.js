@@ -49,6 +49,32 @@ function agenticSearchApp() {
     kbSourcesLoading: false,
     kbDeleteConfirm: "",
 
+    kbDocs: [],
+    kbDocsTotal: 0,
+    kbDocsCategories: [],
+    kbDocsLoading: false,
+    kbDocsError: "",
+    kbDocsQuery: "",
+    kbDocsCategory: "",
+    kbDocsLimit: 25,
+    kbDocsOffset: 0,
+    kbDocsTimer: null,
+    kbDocEditorOpen: false,
+    kbDocForm: {
+      id: null,
+      title: "",
+      categoriesText: "",
+      tags: "",
+      body: "",
+      source_file: "manual",
+      updated_at: "",
+    },
+    kbDocSaving: false,
+    kbDocSaved: false,
+    kbDocError: "",
+    kbDocDeleteConfirm: false,
+    pendingEditDocId: null,
+
     skillExists: false,
     skillPath: "",
     skillContent: "",
@@ -89,12 +115,6 @@ function agenticSearchApp() {
     docLoading: false,
     docError: "",
     copiedDoc: false,
-
-    followUpSuggestions: [
-      "Какие есть исключения?",
-      "Суммируй условия по пунктам",
-      "Какие документы нужны от клиента?",
-    ],
 
     async init() {
       document.documentElement.setAttribute("data-theme", this.theme);
@@ -411,7 +431,7 @@ function agenticSearchApp() {
         .replaceAll("'", "&#39;");
     },
 
-    renderAnswer(text) {
+    formatInlineAnswer(text) {
       let safe = this.escapeHtml(text || "");
 
       // Inline code spans: `code`
@@ -432,6 +452,69 @@ function agenticSearchApp() {
       });
 
       return safe;
+    },
+
+    renderAnswer(text) {
+      const normalized = String(text || "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (!normalized) return "";
+
+      const lines = normalized.split("\n");
+      const blocks = [];
+      let listType = null;
+      let listItems = [];
+      let paragraphLines = [];
+
+      const flushParagraph = () => {
+        if (!paragraphLines.length) return;
+        const joined = paragraphLines.map((l) => this.formatInlineAnswer(l)).join("<br>");
+        blocks.push(`<p>${joined}</p>`);
+        paragraphLines = [];
+      };
+
+      const flushList = () => {
+        if (!listType || !listItems.length) return;
+        const itemsHtml = listItems
+          .map((item) => `<li>${this.formatInlineAnswer(item)}</li>`)
+          .join("");
+        blocks.push(`<${listType}>${itemsHtml}</${listType}>`);
+        listType = null;
+        listItems = [];
+      };
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          flushParagraph();
+          flushList();
+          continue;
+        }
+        const ulMatch = line.match(/^[-•*]\s+(.+)$/);
+        const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+        if (ulMatch) {
+          flushParagraph();
+          if (listType && listType !== "ul") flushList();
+          listType = "ul";
+          listItems.push(ulMatch[1]);
+        } else if (olMatch) {
+          flushParagraph();
+          if (listType && listType !== "ol") flushList();
+          listType = "ol";
+          listItems.push(olMatch[1]);
+        } else {
+          flushList();
+          paragraphLines.push(line);
+        }
+      }
+      flushParagraph();
+      flushList();
+      return blocks.join("");
+    },
+
+    userTurnCount() {
+      return this.messages.filter((m) => m.role === "user").length;
     },
 
     handleMessageClick(event) {
@@ -909,9 +992,13 @@ function agenticSearchApp() {
       }
       this.kbSources = [];
       this.skillContent = "";
+      this.kbDocs = [];
+      this.kbDocsTotal = 0;
+      this.kbDocEditorOpen = false;
+      this.pendingEditDocId = null;
     },
 
-    async openKbModal(tab = "files") {
+    async openKbModal(tab = "files", editDocId = null) {
       if (!this.webUploadEnabled) return;
       this.kbTab = tab;
       this.kbProfile = this.selectedProfile || "support";
@@ -921,6 +1008,10 @@ function agenticSearchApp() {
       this.skillError = "";
       this.skillSaved = false;
       this.kbDeleteConfirm = "";
+      this.kbDocsError = "";
+      this.kbDocError = "";
+      this.kbDocSaved = false;
+      this.pendingEditDocId = editDocId;
 
       const dialog = document.getElementById("kbModal");
       if (dialog && !dialog.open) dialog.showModal();
@@ -944,7 +1035,13 @@ function agenticSearchApp() {
       }
     },
 
+    async openEditDocumentFromModal(docId) {
+      this.closeDocModal();
+      await this.openKbModal("records", docId);
+    },
+
     closeKbModal() {
+      this.pendingEditDocId = null;
       const dialog = document.getElementById("kbModal");
       if (dialog && dialog.open) dialog.close();
     },
@@ -957,6 +1054,10 @@ function agenticSearchApp() {
       this.skillSaved = false;
       this.skillGenStats = "";
       this.kbDeleteConfirm = "";
+      this.kbDocsOffset = 0;
+      this.kbDocsQuery = "";
+      this.kbDocsCategory = "";
+      this.pendingEditDocId = null;
       await this.refreshKbProfileData();
     },
 
@@ -966,6 +1067,10 @@ function agenticSearchApp() {
       this.kbImportResults = null;
       this.kbUploadError = "";
       this.kbSources = [];
+      this.kbDocs = [];
+      this.kbDocsTotal = 0;
+      this.kbDocsCategories = [];
+      this.startNewKbDoc();
       this.skillExists = false;
       this.skillContent = "";
       this.skillGenStats = "";
@@ -989,7 +1094,15 @@ function agenticSearchApp() {
 
     async refreshKbProfileData() {
       if (!this.adminUnlocked || !this.kbProfile) return;
-      await Promise.all([this.loadKbSources(), this.loadProfileSkill()]);
+      const tasks = [this.loadKbSources(), this.loadProfileSkill()];
+      if (this.kbTab === "records" || this.pendingEditDocId !== null) {
+        tasks.push(this.loadKbDocuments(true));
+      }
+      await Promise.all(tasks);
+      if (this.pendingEditDocId !== null) {
+        await this.openAdminRecordById(this.pendingEditDocId);
+        this.pendingEditDocId = null;
+      }
     },
 
     handleKbDrop(event) {
@@ -1241,6 +1354,216 @@ function agenticSearchApp() {
         this.resetThreadView();
       }
       this.closeKbModal();
+    },
+
+    searchKbDocumentsDebounced() {
+      clearTimeout(this.kbDocsTimer);
+      this.kbDocsTimer = setTimeout(() => {
+        this.loadKbDocuments(true);
+      }, 240);
+    },
+
+    async loadKbDocuments(resetOffset = false) {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      if (resetOffset) this.kbDocsOffset = 0;
+      this.kbDocsLoading = true;
+      this.kbDocsError = "";
+      try {
+        const params = new URLSearchParams({
+          limit: String(this.kbDocsLimit),
+          offset: String(this.kbDocsOffset),
+        });
+        if (this.kbDocsQuery.trim()) params.set("q", this.kbDocsQuery.trim());
+        if (this.kbDocsCategory.trim()) params.set("category", this.kbDocsCategory.trim());
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents?${params.toString()}`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки записей (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.kbDocs = Array.isArray(data.items) ? data.items : [];
+        this.kbDocsTotal = Number(data.total || 0);
+        this.kbDocsCategories = Array.isArray(data.categories) ? data.categories : [];
+        if (this.kbDocForm.id) {
+          const match = this.kbDocs.find((d) => d.id === this.kbDocForm.id);
+          if (match) this.selectKbDoc(match, false);
+        } else if (this.kbDocs.length > 0 && !this.kbDocEditorOpen && !this.kbDocForm.title) {
+          this.selectKbDoc(this.kbDocs[0], false);
+        }
+      } catch (err) {
+        this.kbDocsError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbDocsLoading = false;
+      }
+    },
+
+    async openAdminRecordById(docId) {
+      const existing = this.kbDocs.find((d) => d.id === docId);
+      if (existing) {
+        this.selectKbDoc(existing, true);
+        return;
+      }
+      this.kbDocsQuery = String(docId);
+      this.kbDocsCategory = "";
+      await this.loadKbDocuments(true);
+      const loaded = this.kbDocs.find((d) => d.id === docId) || this.kbDocs[0];
+      if (loaded) {
+        this.selectKbDoc(loaded, true);
+      }
+    },
+
+    selectKbDoc(doc, openMobileEditor = true) {
+      const cats = Array.isArray(doc.categories) && doc.categories.length
+        ? doc.categories
+        : String(doc.category || "").split(",").map((s) => s.trim()).filter(Boolean);
+      this.kbDocForm = {
+        id: doc.id,
+        title: doc.title || "",
+        categoriesText: cats.join("\n"),
+        tags: doc.tags || "",
+        body: doc.body || "",
+        source_file: doc.source_file || "manual",
+        updated_at: doc.updated_at || "",
+      };
+      this.kbDocSaved = false;
+      this.kbDocError = "";
+      this.kbDocDeleteConfirm = false;
+      if (openMobileEditor) this.kbDocEditorOpen = true;
+    },
+
+    startNewKbDoc() {
+      this.kbDocForm = {
+        id: null,
+        title: "",
+        categoriesText: this.kbDocsCategory || "",
+        tags: "",
+        body: "",
+        source_file: "manual",
+        updated_at: "",
+      };
+      this.kbDocSaved = false;
+      this.kbDocError = "";
+      this.kbDocDeleteConfirm = false;
+      this.kbDocEditorOpen = true;
+    },
+
+    addCategoryChipToForm(cat) {
+      const current = this.kbDocForm.categoriesText
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!current.some((c) => c.toLowerCase() === cat.toLowerCase())) {
+        current.push(cat);
+        this.kbDocForm.categoriesText = current.join("\n");
+      }
+    },
+
+    async saveKbDoc() {
+      if (this.kbDocSaving || !this.kbProfile) return;
+      const title = this.kbDocForm.title.trim();
+      const body = this.kbDocForm.body.trim();
+      if (!title || !body) {
+        this.kbDocError = "Заполните заголовок/вопрос и текст ответа.";
+        return;
+      }
+      const categories = this.kbDocForm.categoriesText
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      this.kbDocSaving = true;
+      this.kbDocError = "";
+      this.kbDocSaved = false;
+      try {
+        const isEdit = this.kbDocForm.id !== null;
+        const url = isEdit
+          ? `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents/${this.kbDocForm.id}`
+          : `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents`;
+        const res = await fetch(url, {
+          method: isEdit ? "PUT" : "POST",
+          headers: this.adminHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            title,
+            body,
+            categories,
+            category: categories.join(", "),
+            tags: this.kbDocForm.tags.trim(),
+            source_file: this.kbDocForm.source_file.trim() || "manual",
+          }),
+        });
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка сохранения (HTTP ${res.status})`);
+        }
+        const saved = await res.json();
+        delete this.docCache[`${this.kbProfile}:${saved.id}`];
+        this.selectKbDoc(saved, true);
+        this.kbDocSaved = true;
+        setTimeout(() => {
+          this.kbDocSaved = false;
+        }, 2500);
+        await Promise.all([
+          this.loadKbDocuments(false),
+          this.loadHealthAndProfiles(),
+          this.loadKbSources(),
+        ]);
+      } catch (err) {
+        this.kbDocError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbDocSaving = false;
+      }
+    },
+
+    async deleteKbDoc() {
+      const targetId = this.kbDocForm.id;
+      if (targetId === null || !this.kbProfile) return;
+      if (!this.kbDocDeleteConfirm) {
+        this.kbDocDeleteConfirm = true;
+        setTimeout(() => {
+          if (this.kbDocForm.id === targetId) this.kbDocDeleteConfirm = false;
+        }, 3500);
+        return;
+      }
+      this.kbDocDeleteConfirm = false;
+      this.kbDocError = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents/${targetId}`,
+          {
+            method: "DELETE",
+            headers: this.adminHeaders(),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка удаления (HTTP ${res.status})`);
+        }
+        delete this.docCache[`${this.kbProfile}:${targetId}`];
+        this.startNewKbDoc();
+        this.kbDocEditorOpen = false;
+        await Promise.all([
+          this.loadKbDocuments(false),
+          this.loadHealthAndProfiles(),
+          this.loadKbSources(),
+        ]);
+      } catch (err) {
+        this.kbDocError = err instanceof Error ? err.message : String(err);
+      }
     },
   };
 }

@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from app.schemas import DocumentInput, SourceFileInfo, TgSession
+from app.schemas import AdminDocumentItem, DocumentInput, SourceFileInfo, TgSession
 
 KNOWLEDGE_DDL = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -426,6 +426,131 @@ def delete_documents_by_source(conn: sqlite3.Connection, source_file: str) -> in
     with conn:
         cursor = conn.execute("DELETE FROM documents WHERE source_file = ?", (target,))
         return int(cursor.rowcount)
+
+
+def _fetch_categories_map(conn: sqlite3.Connection, doc_ids: list[int]) -> dict[int, list[str]]:
+    if not doc_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in doc_ids)
+    rows = conn.execute(
+        f"""
+        SELECT document_id, category
+        FROM document_categories
+        WHERE document_id IN ({placeholders})
+        ORDER BY category ASC
+        """,
+        doc_ids,
+    ).fetchall()
+    mapping: dict[int, list[str]] = {doc_id: [] for doc_id in doc_ids}
+    for row in rows:
+        mapping.setdefault(int(row["document_id"]), []).append(str(row["category"]))
+    return mapping
+
+
+def _row_to_admin_item(row: sqlite3.Row, cats_map: dict[int, list[str]]) -> AdminDocumentItem:
+    doc_id = int(row["id"])
+    cat_str = str(row["category"])
+    cats = cats_map.get(doc_id) or [
+        part.strip() for part in cat_str.split(",") if part.strip()
+    ]
+    return AdminDocumentItem(
+        id=doc_id,
+        title=str(row["title"]),
+        body=str(row["body"]),
+        category=cat_str,
+        categories=cats,
+        tags=str(row["tags"]),
+        source_file=str(row["source_file"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def get_document_admin(conn: sqlite3.Connection, doc_id: int) -> AdminDocumentItem | None:
+    """Return a single editable document record with its categories list."""
+    row = conn.execute(
+        """
+        SELECT id, title, body, category, tags, source_file, updated_at
+        FROM documents
+        WHERE id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    cats_map = _fetch_categories_map(conn, [doc_id])
+    return _row_to_admin_item(row, cats_map)
+
+
+def list_documents_admin(
+    conn: sqlite3.Connection,
+    q: str = "",
+    category: str = "",
+    source_file: str = "",
+    limit: int = 25,
+    offset: int = 0,
+) -> tuple[list[AdminDocumentItem], int, list[str]]:
+    """List paginated KB records filtered by search string, category, or source file."""
+    where_clauses: list[str] = []
+    params: list[object] = []
+
+    cleaned_q = q.strip()
+    if cleaned_q:
+        numeric_q = cleaned_q.lstrip("#").strip()
+        like_val = f"%{cleaned_q}%"
+        if numeric_q.isdigit():
+            where_clauses.append(
+                "(d.id = ? OR LOWER(d.title) LIKE LOWER(?) OR LOWER(d.body) LIKE LOWER(?) "
+                "OR LOWER(d.tags) LIKE LOWER(?) OR LOWER(d.category) LIKE LOWER(?))"
+            )
+            params.extend([int(numeric_q), like_val, like_val, like_val, like_val])
+        else:
+            where_clauses.append(
+                "(LOWER(d.title) LIKE LOWER(?) OR LOWER(d.body) LIKE LOWER(?) "
+                "OR LOWER(d.tags) LIKE LOWER(?) OR LOWER(d.category) LIKE LOWER(?))"
+            )
+            params.extend([like_val, like_val, like_val, like_val])
+
+    cleaned_cat = category.strip()
+    if cleaned_cat:
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM document_categories dc "
+            "WHERE dc.document_id = d.id AND dc.category = ?)"
+        )
+        params.append(cleaned_cat)
+
+    cleaned_src = source_file.strip()
+    if cleaned_src:
+        target_src = "" if cleaned_src == "(без имени файла)" else cleaned_src
+        where_clauses.append("d.source_file = ?")
+        params.append(target_src)
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    total = int(
+        conn.execute(f"SELECT COUNT(*) FROM documents d {where_sql}", params).fetchone()[0]
+    )
+    rows = conn.execute(
+        f"""
+        SELECT d.id, d.title, d.body, d.category, d.tags, d.source_file, d.updated_at
+        FROM documents d
+        {where_sql}
+        ORDER BY d.id ASC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, limit, offset),
+    ).fetchall()
+
+    doc_ids = [int(row["id"]) for row in rows]
+    cats_map = _fetch_categories_map(conn, doc_ids)
+    items = [_row_to_admin_item(row, cats_map) for row in rows]
+
+    all_cats = [
+        str(r["category"])
+        for r in conn.execute(
+            "SELECT DISTINCT category FROM document_categories ORDER BY category ASC"
+        ).fetchall()
+    ]
+    return items, total, all_cats
 
 
 def get_tg_session(conn: sqlite3.Connection, user_id: int) -> TgSession | None:

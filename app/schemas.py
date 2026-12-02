@@ -249,3 +249,38 @@ class LLMStatusResponse(BaseModel):
     latency_ms: float | None = None
     detail: str
     checked_at: str
+
+
+class AdminDocumentItem(BaseModel):
+    """Editable knowledge base document record exposed in the admin DB editor."""
+
+    id: int
+    title: str
+    body: str
+    category: str
+    categories: list[str] = Field(default_factory=list)
+    tags: str = ""
+    source_file: str = ""
+    updated_at: str = ""
+
+
+class AdminDocumentListResponse(BaseModel):
+    """Paginated list of documents and categories for the admin DB editor."""
+
+    profile: str
+    total: int
+    limit: int
+    offset: int
+    categories: list[str] = Field(default_factory=list)
+    items: list[AdminDocumentItem] = Field(default_factory=list)
+
+
+class AdminDocumentWriteRequest(BaseModel):
+    """Payload for creating or updating a document through the admin DB editor."""
+
+    title: str = Field(min_length=1, max_length=1000)
+    body: str = Field(min_length=1)
+    categories: list[str] = Field(default_factory=list)
+    category: str = ""
+    tags: str = ""
+    source_file: str = "manual"

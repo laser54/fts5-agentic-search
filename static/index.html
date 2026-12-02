@@ -68,7 +68,7 @@
       <button type="button"
               @click="newQuestion()"
               class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-3"
-              title="Новый диалог"
+              title="Начать новую тему с чистым контекстом"
               aria-label="Новый диалог">
         <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 5v14M5 12h14"/>
@@ -146,7 +146,8 @@
       <div class="shrink-0 p-3 border-b sh-border flex items-center gap-2">
         <button type="button"
                 @click="newQuestion()"
-                class="sh-btn sh-btn-outline h-9 flex-1 justify-start px-3">
+                class="sh-btn sh-btn-outline h-9 flex-1 justify-start px-3"
+                title="Начать новую тему с чистым контекстом">
           <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14"/>
           </svg>
@@ -259,7 +260,7 @@
 
         <!-- Clean Centered Empty State -->
         <template x-if="messages.length === 0 && !isStreaming">
-          <div class="max-w-xl w-full mx-auto my-auto py-8 text-center space-y-4 fade-slide-in">
+          <div class="max-w-xl w-full mx-auto my-auto py-6 text-center space-y-4 fade-slide-in">
             <div class="inline-flex items-center gap-2 sh-badge mx-auto">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <ellipse cx="12" cy="5" rx="9" ry="3"/>
@@ -276,6 +277,27 @@
             <p class="text-sm leading-relaxed sh-text-muted max-w-md mx-auto">
               Многошаговый поиск с лемматизацией, защитой от опечаток и ответами строго по документам со ссылками <span class="sh-inline-code">[#id]</span>.
             </p>
+
+            <!-- How New Chat works -->
+            <div class="max-w-md mx-auto p-3 rounded-xl sh-muted text-left text-xs leading-snug space-y-1">
+              <div class="font-medium flex items-center gap-1.5">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                <span>Как правильно вести диалог</span>
+              </div>
+              <p class="sh-text-muted">
+                <strong>Один диалог = одна тема.</strong> Задавайте уточнения по этому же вопросу здесь — агент помнит уже найденные документы. Для нового вопроса нажмите <strong>«+ Новый диалог»</strong>, иначе старый контекст будет мешать поиску.
+              </p>
+            </div>
+
+            <div class="text-[11px] sh-text-muted">
+              Сравнение с классическим Vector RAG + reranker:
+              <a href="https://github.com/laser54/assist-craft-qna"
+                 target="_blank"
+                 rel="noopener noreferrer"
+                 class="underline hover:text-[var(--foreground)] transition-colors font-mono">
+                github.com/laser54/assist-craft-qna ↗
+              </a>
+            </div>
           </div>
         </template>
 
@@ -388,7 +410,7 @@
                     </template>
 
                     <!-- 3. Answer Body with Inline Citations -->
-                    <div class="text-[15px] sm:text-sm leading-7 whitespace-pre-wrap break-words"
+                    <div class="sh-answer-body break-words"
                          x-html="renderAnswer(msg.text)"></div>
 
                     <!-- 4. NOT_FOUND Tried Queries -->
@@ -572,15 +594,24 @@
       <div class="shrink-0 px-3.5 sm:px-6 lg:px-10 pt-2 sh-composer-dock">
         <div class="max-w-3xl mx-auto space-y-2">
 
-          <!-- Contextual Follow-up Pills when thread has loaded_docs -->
-          <div x-show="messages.length > 0 && loadedDocIds.length > 0 && !isStreaming"
-               class="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5">
-            <template x-for="sug in followUpSuggestions" :key="sug">
-              <button type="button"
-                      @click="useStarter(sug)"
-                      class="shrink-0 px-3 py-1.5 rounded-full text-xs border sh-border hover:bg-[var(--accent)] transition-colors cursor-pointer sh-text-muted hover:text-[var(--foreground)]"
-                      x-text="sug"></button>
-            </template>
+          <!-- Topic Context Bar (replacing off-topic prompt suggestions) -->
+          <div x-show="messages.length > 0 && !isStreaming"
+               class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px]"
+               :style="userTurnCount() >= 3 ? 'background-color: var(--status-warning-bg); border-color: var(--status-warning-border);' : 'background-color: var(--muted); border-color: var(--border);'">
+            <span class="min-w-0 truncate"
+                  :style="userTurnCount() >= 3 ? 'color: var(--status-warning);' : 'color: var(--muted-foreground);'">
+              <template x-if="userTurnCount() < 3">
+                <span>Уточняйте по текущей теме · для нового вопроса начните новый диалог</span>
+              </template>
+              <template x-if="userTurnCount() >= 3">
+                <span>В диалоге уже несколько вопросов — для новой темы лучше начать чистый чат</span>
+              </template>
+            </span>
+            <button type="button"
+                    @click="newQuestion()"
+                    class="sh-btn sh-btn-outline h-6 px-2 text-[11px] shrink-0">
+              + Новая тема
+            </button>
           </div>
 
           <form @submit.prevent="sendMessage()">
@@ -839,7 +870,13 @@
 
         <div class="pt-1 flex items-center justify-between text-[11px] font-mono sh-text-muted">
           <span x-text="`thread: ${threadId.slice(0, 8)}`"></span>
-          <span x-text="selectedProfile"></span>
+          <a href="https://github.com/laser54/assist-craft-qna"
+             target="_blank"
+             rel="noopener noreferrer"
+             class="hover:text-[var(--foreground)] transition-colors underline"
+             title="Сравнение архитектуры: Vector RAG + Reranker (Assist Craft Q&A)">
+            RAG-референс ↗
+          </a>
         </div>
       </div>
     </aside>
@@ -896,6 +933,12 @@
               x-text="activeDoc ? `Обновлено: ${activeDoc.updated_at}` : ''"></span>
         <div class="flex items-center gap-2 shrink-0">
           <button type="button"
+                  x-show="activeDoc && webUploadEnabled"
+                  @click="openEditDocumentFromModal(activeDoc.id)"
+                  class="sh-btn sh-btn-secondary h-8 px-3">
+            Редактировать
+          </button>
+          <button type="button"
                   x-show="activeDoc"
                   @click="copyDocBody()"
                   class="sh-btn sh-btn-outline h-8 px-3">
@@ -947,8 +990,9 @@
   <!-- Native Knowledge Base & SKILL.md Manager Dialog (Admin Protected) -->
   <dialog id="kbModal"
           class="sh-dialog"
+          :class="kbTab === 'records' ? 'sh-dialog-wide' : ''"
           @click="if ($event.target === $el) $el.close()">
-    <div class="flex flex-col max-h-[88dvh]">
+    <div class="flex flex-col max-h-[90dvh]">
       <!-- Modal Header -->
       <div class="shrink-0 px-4 sm:px-5 py-3.5 border-b sh-border flex items-center justify-between gap-3">
         <div class="flex items-center gap-2.5 min-w-0">
@@ -1110,6 +1154,12 @@
                       class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
                       :style="kbTab === 'files' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
                 Файлы и источники
+              </button>
+              <button type="button"
+                      @click="kbTab = 'records'; loadKbDocuments(true)"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'records' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Записи БД
               </button>
               <button type="button"
                       @click="kbTab = 'skill'"
@@ -1279,7 +1329,193 @@
               </div>
             </div>
 
-            <!-- TAB 2: SKILL.md Editor & AI Generator -->
+            <!-- TAB 2: DB Records Editor -->
+            <div x-show="kbTab === 'records'" class="space-y-3.5">
+              <!-- Search & Category Filter Bar -->
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="text"
+                       x-model="kbDocsQuery"
+                       @input="searchKbDocumentsDebounced()"
+                       placeholder="Поиск по #id, вопросу, тексту или тегу..."
+                       class="flex-1 min-w-[180px] h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                <select x-model="kbDocsCategory"
+                        @change="loadKbDocuments(true)"
+                        class="h-9 max-w-[220px] px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                  <option value="">Все категории</option>
+                  <template x-for="cat in kbDocsCategories" :key="cat">
+                    <option :value="cat" x-text="cat"></option>
+                  </template>
+                </select>
+                <button type="button"
+                        @click="startNewKbDoc()"
+                        class="sh-btn sh-btn-primary h-9 px-3 shrink-0">
+                  + Новая запись
+                </button>
+              </div>
+
+              <p x-show="kbDocsError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="kbDocsError"></p>
+
+              <!-- Master-Detail Records Workspace -->
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <!-- Records List -->
+                <div class="lg:col-span-5 space-y-2"
+                     :class="kbDocEditorOpen ? 'hidden lg:block' : 'block'">
+                  <div class="flex items-center justify-between text-[11px] sh-text-muted px-0.5">
+                    <span x-text="kbDocsLoading ? 'Загрузка...' : `Найдено: ${kbDocsTotal}`"></span>
+                    <div x-show="kbDocsTotal > kbDocsLimit" class="flex items-center gap-1 font-mono">
+                      <button type="button"
+                              @click="kbDocsOffset = Math.max(0, kbDocsOffset - kbDocsLimit); loadKbDocuments(false)"
+                              :disabled="kbDocsOffset === 0 || kbDocsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">←</button>
+                      <span class="tabular-nums"
+                            x-text="`${kbDocsOffset + 1}–${Math.min(kbDocsOffset + kbDocsLimit, kbDocsTotal)}`"></span>
+                      <button type="button"
+                              @click="kbDocsOffset = kbDocsOffset + kbDocsLimit; loadKbDocuments(false)"
+                              :disabled="kbDocsOffset + kbDocsLimit >= kbDocsTotal || kbDocsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">→</button>
+                    </div>
+                  </div>
+
+                  <template x-if="!kbDocsLoading && kbDocs.length === 0">
+                    <div class="p-4 rounded-xl border border-dashed sh-border text-xs sh-text-muted text-center">
+                      Записей по фильтру не найдено. Нажмите «+ Новая запись» или сбросьте поиск.
+                    </div>
+                  </template>
+
+                  <div class="space-y-1.5 max-h-[52dvh] overflow-y-auto thin-scroll pr-0.5">
+                    <template x-for="doc in kbDocs" :key="doc.id">
+                      <button type="button"
+                              @click="selectKbDoc(doc, true)"
+                              class="w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1"
+                              :style="kbDocForm.id === doc.id ? 'background-color: var(--accent); border-color: var(--border-strong);' : 'background-color: var(--muted); border-color: var(--border);'">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-mono text-[11px] font-semibold" x-text="`#${doc.id}`"></span>
+                          <span class="text-[10px] sh-text-muted truncate max-w-[180px]" x-text="doc.category"></span>
+                        </div>
+                        <div class="text-xs font-medium line-clamp-2" x-text="doc.title"></div>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+
+                <!-- Record Editor Form -->
+                <div class="lg:col-span-7 p-3.5 rounded-xl sh-card space-y-3"
+                     :class="kbDocEditorOpen ? 'block' : 'hidden lg:block'">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="flex items-center gap-2">
+                      <button type="button"
+                              @click="kbDocEditorOpen = false"
+                              class="lg:hidden sh-btn sh-btn-outline h-7 px-2 text-[11px]">
+                        ← Список
+                      </button>
+                      <span class="text-xs font-semibold"
+                            x-text="kbDocForm.id !== null ? `Запись #${kbDocForm.id}` : 'Новая запись в базе'"></span>
+                    </div>
+                    <span x-show="kbDocForm.updated_at"
+                          class="font-mono text-[10px] sh-text-muted"
+                          x-text="kbDocForm.updated_at"></span>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label class="block text-[11px] font-medium sh-text-muted" for="kbDocTitle">
+                      Заголовок / вопрос (title)
+                    </label>
+                    <input id="kbDocTitle"
+                           type="text"
+                           x-model="kbDocForm.title"
+                           placeholder="Например: Как удалить проект документа (РКПД)?"
+                           class="w-full h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium sh-text-muted" for="kbDocCategories">
+                        Категории (каждая с новой строки или через запятую)
+                      </label>
+                      <textarea id="kbDocCategories"
+                                x-model="kbDocForm.categoriesText"
+                                rows="2"
+                                placeholder="Работа с РКПД"
+                                class="w-full p-2 rounded-lg text-xs sh-muted resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+                      <div x-show="kbDocsCategories.length > 0" class="flex flex-wrap gap-1 max-h-14 overflow-y-auto thin-scroll">
+                        <template x-for="cat in kbDocsCategories.slice(0, 12)" :key="cat">
+                          <button type="button"
+                                  @click="addCategoryChipToForm(cat)"
+                                  class="px-1.5 py-0.5 rounded text-[10px] border sh-border sh-text-muted hover:text-[var(--foreground)] cursor-pointer"
+                                  x-text="`+ ${cat}`"></button>
+                        </template>
+                      </div>
+                    </div>
+
+                    <div class="space-y-2">
+                      <div class="space-y-1">
+                        <label class="block text-[11px] font-medium sh-text-muted" for="kbDocTags">
+                          Теги / ключевые слова (tags)
+                        </label>
+                        <input id="kbDocTags"
+                               type="text"
+                               x-model="kbDocForm.tags"
+                               placeholder="РКПД, удаление, визы"
+                               class="w-full h-8 px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                      </div>
+                      <div class="space-y-1">
+                        <label class="block text-[11px] font-medium sh-text-muted" for="kbDocSource">
+                          Источник (source_file)
+                        </label>
+                        <input id="kbDocSource"
+                               type="text"
+                               x-model="kbDocForm.source_file"
+                               placeholder="manual"
+                               class="w-full h-8 px-2.5 rounded-lg font-mono text-[11px] sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label class="block text-[11px] font-medium sh-text-muted" for="kbDocBody">
+                      Полный текст / ответ (body)
+                    </label>
+                    <textarea id="kbDocBody"
+                              x-model="kbDocForm.body"
+                              rows="7"
+                              placeholder="Полный текст скрипта, регламента или ответа..."
+                              class="w-full p-2.5 rounded-lg text-xs leading-relaxed sh-muted thin-scroll resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+                  </div>
+
+                  <p x-show="kbDocError"
+                     class="text-xs p-2 rounded-lg border"
+                     style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                     x-text="kbDocError"></p>
+
+                  <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    <div class="flex items-center gap-2">
+                      <button type="button"
+                              x-show="kbDocForm.id !== null"
+                              @click="deleteKbDoc()"
+                              class="sh-btn h-8 px-3 text-xs"
+                              :class="kbDocDeleteConfirm ? 'sh-badge-error' : 'sh-btn-ghost'"
+                              x-text="kbDocDeleteConfirm ? 'Точно удалить запись?' : 'Удалить запись'"></button>
+                      <span x-show="kbDocSaved"
+                            class="text-xs font-medium"
+                            style="color: var(--status-success);">
+                        Сохранено и переиндексировано в FTS5
+                      </span>
+                    </div>
+                    <button type="button"
+                            @click="saveKbDoc()"
+                            :disabled="kbDocSaving"
+                            class="sh-btn sh-btn-primary h-9 px-4">
+                      <span x-text="kbDocSaving ? 'Сохранение...' : (kbDocForm.id !== null ? 'Сохранить изменения' : 'Создать запись')"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: SKILL.md Editor & AI Generator -->
             <div x-show="kbTab === 'skill'" class="space-y-3.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">
