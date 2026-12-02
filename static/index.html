@@ -288,16 +288,6 @@
                 <strong>Один диалог = одна тема.</strong> Задавайте уточнения по этому же вопросу здесь — агент помнит уже найденные документы. Для нового вопроса нажмите <strong>«+ Новый диалог»</strong>, иначе старый контекст будет мешать поиску.
               </p>
             </div>
-
-            <div class="text-[11px] sh-text-muted">
-              Сравнение с классическим Vector RAG + reranker:
-              <a href="https://github.com/laser54/assist-craft-qna"
-                 target="_blank"
-                 rel="noopener noreferrer"
-                 class="underline hover:text-[var(--foreground)] transition-colors font-mono">
-                github.com/laser54/assist-craft-qna ↗
-              </a>
-            </div>
           </div>
         </template>
 
@@ -870,13 +860,7 @@
 
         <div class="pt-1 flex items-center justify-between text-[11px] font-mono sh-text-muted">
           <span x-text="`thread: ${threadId.slice(0, 8)}`"></span>
-          <a href="https://github.com/laser54/assist-craft-qna"
-             target="_blank"
-             rel="noopener noreferrer"
-             class="hover:text-[var(--foreground)] transition-colors underline"
-             title="Сравнение архитектуры: Vector RAG + Reranker (Assist Craft Q&A)">
-            RAG-референс ↗
-          </a>
+          <span x-text="selectedProfile"></span>
         </div>
       </div>
     </aside>
