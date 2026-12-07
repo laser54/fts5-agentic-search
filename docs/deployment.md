@@ -15,14 +15,13 @@ cp .env.example .env
 Заполните `LLM_API_KEY`, `LLM_BASE_URL` и `LLM_MODEL` в `.env`, установите зависимости и запустите API:
 
 ```bash
-uv sync --group docs
-uv run --group docs mkdocs build --strict -d docs_site
+uv sync
 uv run uvicorn app.api:app --reload --port 8000
 ```
 
 После запуска:
 - **Веб-интерфейс:** `http://127.0.0.1:8000/`
-- **Портал документации (MkDocs Material):** `http://127.0.0.1:8000/docs/`
+- **Портал документации:** `http://127.0.0.1:8000/docs`
 - **OpenAPI / Swagger UI:** `http://127.0.0.1:8000/api/docs`
 
 ### Демо-данные и тестирование
@@ -76,7 +75,7 @@ docker compose --profile bot up --build -d
 
 ## 4. Production-деплой в Coolify
 
-1. Подключите репозиторий с веткой `main` (сборка по `Dockerfile` или `compose.yml` — во время сборки автоматически выполняется `mkdocs build --strict -d /app/docs_site`).
+1. Подключите репозиторий с веткой `main` (сборка по `Dockerfile` или `compose.yml` — документация `/docs` рендерится напрямую приложением из `docs/*.md` без отдельного шага сборки).
 2. Примонтируйте два постоянных тома (**Persistent Storage**):
    - `/app/data` — SQLite-базы знаний (`*.db`) и треды `checkpoints.db`;
    - `/app/skills` — профили `SKILL.md` (скрипт `scripts/docker_entrypoint.py` копирует встроенные шаблоны при первом запуске и не перезаписывает ваши правки).

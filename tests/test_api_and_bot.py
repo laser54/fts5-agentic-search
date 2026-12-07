@@ -532,26 +532,32 @@ def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
 
 def test_docs_portal_and_swagger_routes(tmp_path: Path) -> None:
     settings, evals_path = _prepare_api_test_env(tmp_path)
-    docs_dir = tmp_path / "docs_site"
-    docs_dir.mkdir()
-    (docs_dir / "index.html").write_text(
-        "<!doctype html><html><title>FTS5 Docs</title><body>MkDocs Portal</body></html>",
-        encoding="utf-8",
-    )
-
     runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
     app = create_app(
         settings=settings,
         runner=runner,
         static_dir=Path("static"),
         evals_latest_path=evals_path,
-        docs_site_dir=docs_dir,
+        docs_dir=Path("docs"),
     )
     try:
         with TestClient(app) as client:
-            portal = client.get("/docs/")
-            assert portal.status_code == 200
-            assert "MkDocs Portal" in portal.text
+            index_resp = client.get("/docs", follow_redirects=False)
+            assert index_resp.status_code == 200
+            assert "Zero-Infra Agentic Knowledge Base" in index_resp.text
+            assert "fonts.googleapis.com" not in index_resp.text
+            assert "unpkg.com" not in index_resp.text
+
+            guide_resp = client.get("/docs/user-guide", follow_redirects=False)
+            assert guide_resp.status_code == 200
+            assert "Один диалог = одна тема" in guide_resp.text
+
+            svg_resp = client.get("/docs/assets/diagrams/system-overview.svg")
+            assert svg_resp.status_code == 200
+            assert "<svg" in svg_resp.text
+
+            missing_resp = client.get("/docs/nonexistent-page")
+            assert missing_resp.status_code == 404
 
             swagger = client.get("/api/docs")
             assert swagger.status_code == 200

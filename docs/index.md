@@ -3,9 +3,9 @@
 **FTS5 Agentic** — система многошагового и диалогового поиска по базе знаний объёмом **500–10 000 документов** на одном файле **SQLite FTS5** под оркестрацией **LangGraph** и сменных профилей **Agent Skills** (`SKILL.md`) — без внешних векторных БД, эмбеддингов, Redis и тяжёлых реранкеров.
 
 <div class="doc-cta" markdown>
-[Открыть поиск](/){ .md-button .md-button--primary }
-[Руководство пользователя](user-guide.md){ .md-button }
-[Как устроен поиск](technologies.md){ .md-button }
+[Открыть поиск](/){ .doc-btn .doc-btn-primary }
+[Руководство пользователя](user-guide.md){ .doc-btn }
+[Как устроен поиск](technologies.md){ .doc-btn }
 </div>
 
 ![Главный экран FTS5 Agentic — диалог, трассировка поиска и инспектор контекста](assets/screenshots/chat-workspace.png){ .doc-shot }
@@ -14,32 +14,31 @@
 
 ## Ключевые возможности
 
-<div class="grid cards" markdown>
+<div class="doc-cards" markdown="1">
+<div class="doc-card" markdown="1">
 
--   :material-database-search-outline:{ .lg .middle } **SQLite FTS5 + RRF вместо Vector DB**
+### 🔍 SQLite FTS5 + RRF вместо Vector DB
+Единый SQLite-файл с русской лемматизацией (`pymorphy3`), 4-колоночным BM25 (`title`, `tags`, `category`, `body`), `trigram`-фолбэком от опечаток и ранжированием подзапросов через **Reciprocal Rank Fusion**.
 
-    ---
+</div>
+<div class="doc-card" markdown="1">
 
-    Единый SQLite-файл с русской лемматизацией (`pymorphy3`), 4-колоночным BM25 (`title`, `tags`, `category`, `body`), `trigram`-фолбэком от опечаток и ранжированием подзапросов через **Reciprocal Rank Fusion**.
+### 🧠 Multi-turn LangGraph + SKILL.md
+Жёсткий бюджет до `3` шагов, кэш открытых документов (`loaded_docs`), мягкий категорийный поиск, переносимый доменный профиль в `SKILL.md` и строгий честный отказ `NOT_FOUND` без галлюцинаций.
 
--   :material-graph-outline:{ .lg .middle } **Multi-turn LangGraph + SKILL.md**
+</div>
+<div class="doc-card" markdown="1">
 
-    ---
+### 📝 Импорт и редактор записей БД
+Загрузка `.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl` в защищённом окне **«Управление БЗ»**, ручное редактирование вопросов/ответов/категорий с мгновенной переиндексацией и **ИИ-генерация `SKILL.md`**.
 
-    Жёсткий бюджет до `3` шагов, кэш открытых документов (`loaded_docs`), мягкий категорийный поиск, переносимый доменный профиль в `SKILL.md` и строгий честный отказ `NOT_FOUND` без галлюцинаций.
+</div>
+<div class="doc-card" markdown="1">
 
--   :material-file-edit-outline:{ .lg .middle } **Импорт и редактор записей БД**
+### 💬 Два тонких клиента на одном ядре
+Статический Web UI (история диалогов в браузере, SSE-трассировка, инспектор `[#id]`, живой статус LLM) и приватный Telegram-бот (`aiogram 3.x`) с `allowlist`.
 
-    ---
-
-    Загрузка `.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl` в защищённом окне **«Управление БЗ»**, ручное редактирование вопросов/ответов/категорий с мгновенной переиндексацией и **ИИ-генерация `SKILL.md`**.
-
--   :material-devices:{ .lg .middle } **Два тонких клиента на одном ядре**
-
-    ---
-
-    Статический Web UI (история диалогов в браузере, SSE-трассировка, инспектор `[#id]`, живой статус LLM) и приватный Telegram-бот (`aiogram 3.x`) с `allowlist`.
-
+</div>
 </div>
 
 ---

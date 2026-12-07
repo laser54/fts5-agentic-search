@@ -212,13 +212,12 @@ docker compose up --build -d
 docker compose --profile bot up --build -d
 ```
 
-После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`, портал документации (MkDocs Material) — на `http://localhost:8000/docs/`, а Swagger UI — на `http://localhost:8000/api/docs`.
+После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`, встроенный портал документации (без внешних CDN) — на `http://localhost:8000/docs`, а Swagger UI — на `http://localhost:8000/api/docs`.
 
-### 3. Локальный запуск для разработки, сборки документации и тестов
+### 3. Локальный запуск для разработки, проверки и тестов
 
 ```bash
-uv sync --group docs
-uv run --group docs mkdocs build --strict -d docs_site
+uv sync
 uv run uvicorn app.api:app --reload --port 8000
 uv run ruff check . && uv run pytest
 ```

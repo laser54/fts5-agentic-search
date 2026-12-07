@@ -17,9 +17,11 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import (
@@ -36,6 +38,7 @@ from app.db import (
     update_document,
     upsert_tg_session,
 )
+from app.docs_portal import render_docs_page
 from app.graph import AgentRunner
 from app.importer import SUPPORTED_IMPORT_EXTENSIONS, import_file_to_db
 from app.schemas import (
@@ -314,6 +317,20 @@ SkillGeneratorFn = Callable[[Settings, str, Path, str], tuple[str, int, TokenUsa
 LLMHealthFn = Callable[[Settings], LLMStatusResponse]
 
 
+class _SkipSSEGZipMiddleware:
+    """Compress responses with gzip except Server-Sent Events streams."""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 500) -> None:
+        self._app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") == "/api/chat/stream":
+            await self._app(scope, receive, send)
+            return
+        await self._gzip(scope, receive, send)
+
+
 def create_app(
     settings: Settings | None = None,
     runner: AgentRunner | None = None,
@@ -321,13 +338,13 @@ def create_app(
     evals_latest_path: Path | None = None,
     skill_generator_fn: SkillGeneratorFn | None = None,
     llm_health_fn: LLMHealthFn | None = None,
-    docs_site_dir: Path | None = None,
+    docs_dir: Path | None = None,
 ) -> FastAPI:
     """Create configured FastAPI instance with REST/SSE routes, Web UI, and /docs portal."""
     app_settings = settings or get_settings()
     resolved_static = static_dir or Path("static")
     resolved_evals = evals_latest_path or Path("evals/results/latest.json")
-    resolved_docs_site = docs_site_dir or Path("docs_site")
+    resolved_docs_dir = docs_dir or Path("docs")
     owns_runner = runner is None
     admin_failures: dict[str, list[float]] = {}
     llm_cache: dict[str, Any] = {"ts": 0.0, "value": None}
@@ -351,6 +368,7 @@ def create_app(
         redoc_url="/api/redoc",
         lifespan=lifespan,
     )
+    fastapi_app.add_middleware(_SkipSSEGZipMiddleware, minimum_size=500)
 
     if resolved_static.exists():
         fastapi_app.mount(
@@ -359,30 +377,32 @@ def create_app(
             name="static",
         )
 
-    if resolved_docs_site.exists():
-        fastapi_app.mount(
-            "/docs",
-            StaticFiles(directory=resolved_docs_site, html=True),
-            name="docs",
-        )
-    else:
+    @fastapi_app.get("/docs", include_in_schema=False)
+    @fastapi_app.get("/docs/", include_in_schema=False)
+    def serve_docs_index() -> HTMLResponse:
+        rendered = render_docs_page(resolved_docs_dir, "")
+        if rendered is None:
+            raise HTTPException(status_code=404, detail="Documentation page not found.")
+        return HTMLResponse(content=rendered)
 
-        @fastapi_app.get("/docs", include_in_schema=False)
-        @fastapi_app.get("/docs/", include_in_schema=False)
-        def docs_not_built() -> HTMLResponse:
-            return HTMLResponse(
-                content=(
-                    "<!doctype html><html lang='ru'><meta charset='utf-8'>"
-                    "<title>Документация не собрана</title>"
-                    "<body style='font-family:system-ui,sans-serif;padding:2rem;'>"
-                    "<h1>Портал документации не собран</h1>"
-                    "<p>Выполните <code>uv run --group docs mkdocs build --strict -d "
-                    "docs_site</code> "
-                    "или <a href='/api/docs'>откройте Swagger UI (/api/docs)</a>.</p>"
-                    "</body></html>"
-                ),
-                status_code=503,
-            )
+    @fastapi_app.get("/docs/assets/{asset_path:path}", include_in_schema=False)
+    def serve_docs_asset(asset_path: str) -> FileResponse:
+        assets_root = (resolved_docs_dir / "assets").resolve()
+        candidate = (assets_root / asset_path).resolve()
+        if assets_root not in candidate.parents or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Documentation asset not found.")
+        return FileResponse(
+            candidate,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @fastapi_app.get("/docs/{slug}", include_in_schema=False)
+    @fastapi_app.get("/docs/{slug}/", include_in_schema=False)
+    def serve_docs_page(slug: str) -> HTMLResponse:
+        rendered = render_docs_page(resolved_docs_dir, slug)
+        if rendered is None:
+            raise HTTPException(status_code=404, detail="Documentation page not found.")
+        return HTMLResponse(content=rendered)
 
     @fastapi_app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
