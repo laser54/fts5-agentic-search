@@ -22,7 +22,7 @@
 1. **Zero-Infra подход (без тяжёлых внешних сервисов):**
    - Запрещены внешние векторные БД (`Pinecone`, `Qdrant`, `Milvus`, `Chroma`, `Weaviate`).
    - Запрещены брокеры и внешние кэши (`Redis`, `Celery`, `RabbitMQ`).
-   - Запрещены Node.js/SPA-фреймворки и сборщики (`React`, `Next.js`, `Vite`, `Webpack`). Web UI — это статический `static/index.html` на локальных `Alpine.js` + `Tailwind` из `static/vendor/`.
+   - Запрещены Node.js/SPA-фреймворки и сборщики (`React`, `Next.js`, `Vite`, `Webpack`). Web UI — это статический `static/index.html` на чистом Vanilla JS + кастомном CSS (каждый статический файл `≤ 12 КБ` gzip).
    - Единственное допустимое расширение векторного поиска (строго post-MVP и только если Golden Eval покажет просадку на перефразированиях) — `sqlite-vec` внутри того же файла SQLite.
 2. **Строгий запрет галлюцинаций и генерации доменного контента:**
    - LLM отвечает **исключительно** на основании полных текстов документов, полученных через `get_documents` или сохранённых в `loaded_docs` текущего треда, с обязательным указанием ссылок `[#doc_id]`.
@@ -80,10 +80,10 @@ fts5-agentic-search/
     golden_dataset.json         # Набор из 30–50 сложных тестовых сценариев (далее)
     run.py                      # Прогон Baseline vs Agentic Search и сохранение отчёта (далее)
   static/
-    index.html                  # Web UI: история диалогов, чат, Search Trace, Инспектор, Управление БЗ, Eval
-    app.js                      # Клиентская логика (SSE, localStorage-история, модалки БЗ, LLM-статус)
-    styles.css                  # Стили и темы Web UI
-    vendor/                     # Локальные alpine.min.js и статический tailwind.min.css (без CDN и Node.js в runtime)
+    index.html                  # Web UI: оболочка чата, история диалогов, Search Trace, Инспектор
+    app.js                      # Клиентская логика (Vanilla JS: SSE, localStorage-история, LLM-статус)
+    admin.js                    # Лениво подгружаемый модуль «Управление БЗ» (импорт, записи БД, SKILL.md)
+    styles.css                  # Стили и светлая/тёмная темы Web UI (≤ 12 КБ gzip на каждый файл)
   data/                         # Базы SQLite (*.db), не отслеживаются в Git
   docs/
     architecture.md             # Подробная архитектурная спецификация

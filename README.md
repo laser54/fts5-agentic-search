@@ -100,7 +100,7 @@ flowchart TD
 
 ### Два интерфейса поверх единого FastAPI
 
-| Элемент | Web UI (`FastAPI` + `Alpine.js` + `Tailwind`) | Telegram-бот (`aiogram 3.x`) |
+| Элемент | Web UI (`FastAPI` + Vanilla JS + CSS) | Telegram-бот (`aiogram 3.x`) |
 |---|---|---|
 | **Хранение `thread_id`** | В браузере (`localStorage`) | Таблица `tg_sessions` в `checkpoints.db` |
 | **Продолжение диалога** | Обычная отправка сообщения в чате | Любое сообщение уходит в активный `active_thread_id` |
@@ -118,7 +118,7 @@ flowchart TD
 - **Язык и валидация:** Python 3.12+, Pydantic v2
 - **Оркестрация агента:** LangGraph (`StateGraph`, `SqliteSaver`, streaming), LLM через OpenAI-compatible API
 - **Поиск и хранилище:** SQLite, FTS5 (`bm25`, `trigram`), `pymorphy3`
-- **Backend и клиенты:** FastAPI (REST + SSE), статический фронтенд (`Alpine.js` + `Tailwind CSS` локально в `static/vendor/`), `aiogram 3.x` (long polling)
+- **Backend и клиенты:** FastAPI (REST + SSE), статический фронтенд без сторонних JS-фреймворков (чистый Vanilla JS + кастомный CSS, каждый файл `<= 12 КБ` gzip), `aiogram 3.x` (long polling)
 - **Деплой:** Docker Compose (`api` + `bot`) на VPS под HTTPS
 
 ---
@@ -153,10 +153,10 @@ fts5-agentic-search/
   tests/                        # Модульные тесты pytest (БД, RRF, импортёр, граф, API и бот)
   evals/                        # Golden Dataset и раннер оценки Baseline vs Agentic (в работе)
   static/
-    index.html                  # Web UI (история, чат, Search Trace, Инспектор, Управление БЗ, Eval)
-    app.js                      # Клиентская логика: SSE, localStorage-треды, модалки БЗ и LLM-статус
-    styles.css                  # Стилизация тем, citation pills и диалогов
-    vendor/                     # Локальные alpine.min.js и статический tailwind.min.css (без CDN и тяжёлого JS-рантайма)
+    index.html                  # Web UI (история, чат, Search Trace, Инспектор) + модальные окна
+    app.js                      # Клиентская логика (Vanilla JS): SSE, localStorage-треды и LLM-статус
+    admin.js                    # Лениво подгружаемый модуль «Управление БЗ» (файлы, записи БД, SKILL.md)
+    styles.css                  # Стилизация тем, citation pills и диалогов (каждый файл ≤ 12 КБ gzip)
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
   .dockerignore                 # Исключения Docker-контекста (.venv, .env, data/, *.db)

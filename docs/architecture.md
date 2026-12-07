@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    Web["Web UI (Alpine.js + Tailwind)"] -->|REST / SSE| API["FastAPI Core (app/api.py)"]
+    Web["Web UI (Vanilla JS + CSS)"] -->|REST / SSE| API["FastAPI Core (app/api.py)"]
     TG["Telegram Bot (aiogram 3.x)"] -->|HTTP / SSE| API
     API --> Graph["LangGraph StateGraph (app/graph.py)"]
     Graph <-->|thread_id / loaded_docs| CP[("checkpoints.db (SqliteSaver + tg_sessions)")]
@@ -302,9 +302,9 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 ## 6. Два тонких клиента поверх одного API
 
-| Характеристика | Web UI (`static/index.html`, `static/app.js`, `static/styles.css`) | Telegram-бот (`app/bot.py`) |
+| Характеристика | Web UI (`static/index.html`, `static/app.js`, `static/admin.js`, `static/styles.css`) | Telegram-бот (`app/bot.py`) |
 |---|---|---|
-| **Стек клиента** | Статический HTML/JS + локальные `Alpine.js`, скомпилированный `tailwind.min.css` (`static/vendor/`) и системные шрифты | `aiogram 3.x` в режиме long polling |
+| **Стек клиента** | Статический HTML + чистый Vanilla JS (ленивая загрузка `admin.js`) + компактный CSS и системные шрифты (`≤ 12 КБ` gzip на файл) | `aiogram 3.x` в режиме long polling |
 | **Хранение диалогов** | Сворачиваемая левая панель истории диалогов и `thread_id` в `localStorage` | Таблица `tg_sessions` в `data/checkpoints.db` через REST API |
 | **Выбор профиля БЗ** | Выпадающий список баз/скиллов в шапке | Кнопка **«📚 Сменить базу»** |
 | **Сброс диалога** | Кнопка **«Новый диалог»** -> новый UUID с сохранением старой ветки в истории | Кнопка **«🔄 Новый вопрос»** или команда `/new` -> новый UUID |

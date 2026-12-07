@@ -112,7 +112,8 @@ def test_api_rest_sse_documents_and_sessions(tmp_path: Path) -> None:
 
             index_res = client.get("/")
             assert index_res.status_code == 200
-            assert "agenticSearchApp" in index_res.text
+            assert "/static/app.js" in index_res.text
+            assert "FTS5 Agentic" in index_res.text
 
             profiles = client.get("/api/profiles")
             assert profiles.status_code == 200
@@ -531,6 +532,8 @@ def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
 
 
 def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
+    import gzip
+
     settings, evals_path = _prepare_api_test_env(tmp_path)
     runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
     app = create_app(
@@ -544,16 +547,22 @@ def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
             ui = client.get("/", headers={"Accept-Encoding": "gzip"})
             assert ui.status_code == 200
             assert ui.headers.get("content-encoding") == "gzip"
-            assert "/static/vendor/tailwind.min.css" in ui.text
-            assert "tailwindcss.js" not in ui.text
+            assert "/static/styles.css" in ui.text
+            assert "/static/app.js" in ui.text
+            assert "alpine" not in ui.text.lower()
+            assert "tailwind" not in ui.text.lower()
             assert "vendor/fonts" not in ui.text
 
-            css = client.get(
-                "/static/vendor/tailwind.min.css",
-                headers={"Accept-Encoding": "gzip"},
-            )
-            assert css.status_code == 200
-            assert css.headers.get("content-encoding") == "gzip"
+            for asset_path in ["/static/styles.css", "/static/app.js", "/static/admin.js"]:
+                asset = client.get(asset_path, headers={"Accept-Encoding": "gzip"})
+                assert asset.status_code == 200
+                assert asset.headers.get("content-encoding") == "gzip"
+
+            # Mobile DPI safety check: keep every static file <= 12 KB gzipped.
+            for p in Path("static").rglob("*"):
+                if p.is_file():
+                    gz_len = len(gzip.compress(p.read_bytes()))
+                    assert gz_len <= 12288, f"{p.as_posix()} gzip size {gz_len} B exceeds 12288 B"
 
             sse = client.post(
                 "/api/chat/stream",
