@@ -83,7 +83,7 @@ fts5-agentic-search/
     index.html                  # Web UI: история диалогов, чат, Search Trace, Инспектор, Управление БЗ, Eval
     app.js                      # Клиентская логика (SSE, localStorage-история, модалки БЗ, LLM-статус)
     styles.css                  # Стили и темы Web UI
-    vendor/                     # Локальные Alpine.js, Tailwind CSS и шрифты Inter / JetBrains Mono (без CDN)
+    vendor/                     # Локальные alpine.min.js и статический tailwind.min.css (без CDN и Node.js в runtime)
   data/                         # Базы SQLite (*.db), не отслеживаются в Git
   docs/
     architecture.md             # Подробная архитектурная спецификация

@@ -17,9 +17,11 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import (
@@ -314,6 +316,20 @@ SkillGeneratorFn = Callable[[Settings, str, Path, str], tuple[str, int, TokenUsa
 LLMHealthFn = Callable[[Settings], LLMStatusResponse]
 
 
+class _SkipSSEGZipMiddleware:
+    """Compress responses with gzip except Server-Sent Events streams."""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 500) -> None:
+        self._app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") == "/api/chat/stream":
+            await self._app(scope, receive, send)
+            return
+        await self._gzip(scope, receive, send)
+
+
 def create_app(
     settings: Settings | None = None,
     runner: AgentRunner | None = None,
@@ -347,6 +363,7 @@ def create_app(
         description="Zero-Infra Agentic Knowledge Base on SQLite FTS5 & LangGraph",
         lifespan=lifespan,
     )
+    fastapi_app.add_middleware(_SkipSSEGZipMiddleware, minimum_size=500)
 
     if resolved_static.exists():
         fastapi_app.mount(

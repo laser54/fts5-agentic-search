@@ -304,7 +304,7 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 | Характеристика | Web UI (`static/index.html`, `static/app.js`, `static/styles.css`) | Telegram-бот (`app/bot.py`) |
 |---|---|---|
-| **Стек клиента** | Статический HTML/JS + локальные `Alpine.js`, `Tailwind CSS` и шрифты `Inter` / `JetBrains Mono` (`static/vendor/`) | `aiogram 3.x` в режиме long polling |
+| **Стек клиента** | Статический HTML/JS + локальные `Alpine.js`, скомпилированный `tailwind.min.css` (`static/vendor/`) и системные шрифты | `aiogram 3.x` в режиме long polling |
 | **Хранение диалогов** | Сворачиваемая левая панель истории диалогов и `thread_id` в `localStorage` | Таблица `tg_sessions` в `data/checkpoints.db` через REST API |
 | **Выбор профиля БЗ** | Выпадающий список баз/скиллов в шапке | Кнопка **«📚 Сменить базу»** |
 | **Сброс диалога** | Кнопка **«Новый диалог»** -> новый UUID с сохранением старой ветки в истории | Кнопка **«🔄 Новый вопрос»** или команда `/new` -> новый UUID |

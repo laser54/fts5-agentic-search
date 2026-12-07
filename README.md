@@ -156,7 +156,7 @@ fts5-agentic-search/
     index.html                  # Web UI (история, чат, Search Trace, Инспектор, Управление БЗ, Eval)
     app.js                      # Клиентская логика: SSE, localStorage-треды, модалки БЗ и LLM-статус
     styles.css                  # Стилизация тем, citation pills и диалогов
-    vendor/                     # Локальные Alpine.js, Tailwind CSS и шрифты Inter / JetBrains Mono
+    vendor/                     # Локальные alpine.min.js и статический tailwind.min.css (без CDN и тяжёлого JS-рантайма)
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
   .dockerignore                 # Исключения Docker-контекста (.venv, .env, data/, *.db)

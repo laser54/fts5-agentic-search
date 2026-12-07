@@ -4,10 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>FTS5 Agentic — Zero-Infra поиск по базе знаний</title>
-  <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/inter-cyrillic-wght-normal.woff2" crossorigin />
-  <script src="/static/vendor/tailwindcss.js"></script>
   <script defer src="/static/app.js"></script>
   <script defer src="/static/vendor/alpine.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body class="sh-app-shell overflow-hidden flex flex-col" x-data="agenticSearchApp()" x-init="init()" x-cloak>
@@ -1390,11 +1389,13 @@
                      :class="kbDocEditorOpen ? 'block' : 'hidden lg:block'">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <div class="flex items-center gap-2">
-                      <button type="button"
-                              @click="kbDocEditorOpen = false"
-                              class="lg:hidden sh-btn sh-btn-outline h-7 px-2 text-[11px]">
-                        ← Список
-                      </button>
+                      <div class="lg:hidden">
+                        <button type="button"
+                                @click="kbDocEditorOpen = false"
+                                class="sh-btn sh-btn-outline h-7 px-2 text-[11px]">
+                          ← Список
+                        </button>
+                      </div>
                       <span class="text-xs font-semibold"
                             x-text="kbDocForm.id !== null ? `Запись #${kbDocForm.id}` : 'Новая запись в базе'"></span>
                     </div>

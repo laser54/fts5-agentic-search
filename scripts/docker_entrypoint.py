@@ -38,7 +38,19 @@ def main() -> None:
 
     os.execvp(
         sys.executable,
-        [sys.executable, "-m", "uvicorn", "app.api:app", "--host", api_host, "--port", api_port],
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app.api:app",
+            "--host",
+            api_host,
+            "--port",
+            api_port,
+            "--proxy-headers",
+            "--forwarded-allow-ips",
+            "*",
+        ],
     )
 
 

@@ -528,3 +528,40 @@ def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
             )
     finally:
         runner.close()
+
+
+def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+    try:
+        with TestClient(app) as client:
+            ui = client.get("/", headers={"Accept-Encoding": "gzip"})
+            assert ui.status_code == 200
+            assert ui.headers.get("content-encoding") == "gzip"
+            assert "/static/vendor/tailwind.min.css" in ui.text
+            assert "tailwindcss.js" not in ui.text
+            assert "vendor/fonts" not in ui.text
+
+            css = client.get(
+                "/static/vendor/tailwind.min.css",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            assert css.status_code == 200
+            assert css.headers.get("content-encoding") == "gzip"
+
+            sse = client.post(
+                "/api/chat/stream",
+                json={"message": "Сколько дней на возврат?", "profile": "support"},
+                headers={"Accept-Encoding": "gzip"},
+            )
+            assert sse.status_code == 200
+            assert sse.headers.get("content-encoding") is None
+            assert "event: done" in sse.text
+    finally:
+        runner.close()
