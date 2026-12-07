@@ -328,8 +328,8 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 ### 7.2 Режим 1: Self-Hosted для пользователей публичного репозитория
 
-Сторонний пользователь разворачивает проект у себя по инструкции из [README.md](../README.md):
-1. Копирует [.env.example](../.env.example) в `.env` и заполняет минимум переменные LLM (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, при публикации в сеть — `ADMIN_ACCESS_CODE`).
+Сторонний пользователь разворачивает проект у себя по инструкции из [Установка и деплой](deployment.md):
+1. Копирует [`.env.example`](https://github.com/laser54/fts5-agentic-search/blob/main/.env.example) в `.env` и заполняет минимум переменные LLM (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, при публикации в сеть — `ADMIN_ACCESS_CODE`).
 2. Запускает API + Web UI (`docker compose up --build -d`) или полный стек с Telegram-ботом (`docker compose --profile bot up --build -d`).
 3. Загружает файлы БЗ через окно **«Управление БЗ»** в Web UI либо через `scripts/seed_support_db.py`.
 
@@ -344,9 +344,9 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 1. Код считывает конфигурацию из `os.environ` (через `pydantic-settings`); локальный `.env` подключается только как опциональный источник при наличии файла.
 2. В `compose.yml` переменные пробрасываются через секцию `environment:` с безопасными значениями по умолчанию (`${VAR:-default}`), без жёсткой зависимости от `env_file: .env`.
-3. Все секреты и идентификаторы внешнего окружения (`bws`, домены VPS, приватные ключи и выгрузки БД) исключены из репозитория через [.gitignore](../.gitignore) и [.dockerignore](../.dockerignore).
+3. Все секреты и идентификаторы внешнего окружения (`bws`, домены VPS, приватные ключи и выгрузки БД) исключены из репозитория через [`.gitignore`](https://github.com/laser54/fts5-agentic-search/blob/main/.gitignore) и [`.dockerignore`](https://github.com/laser54/fts5-agentic-search/blob/main/.dockerignore).
 
-Полный перечень переменных окружения и их значения по умолчанию приведены в [.env.example](../.env.example).
+Полный перечень переменных окружения и их значения по умолчанию приведены в [`.env.example`](https://github.com/laser54/fts5-agentic-search/blob/main/.env.example) и разделе [Установка и деплой](deployment.md).
 
 ---
 

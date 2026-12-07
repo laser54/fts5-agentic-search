@@ -1,0 +1,84 @@
+site_name: FTS5 Agentic — Документация
+site_description: Zero-Infra Agentic Knowledge Base на SQLite FTS5, LangGraph и Agent Skills
+repo_name: laser54/fts5-agentic-search
+repo_url: https://github.com/laser54/fts5-agentic-search
+use_directory_urls: true
+site_dir: docs_site
+docs_dir: docs
+
+theme:
+  name: material
+  language: ru
+  icon:
+    repo: fontawesome/brands/github
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Переключить на светлую тему
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Переключить на тёмную тему
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+plugins:
+  - search:
+      lang:
+        - ru
+        - en
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+extra_css:
+  - assets/extra.css
+
+nav:
+  - О проекте: index.md
+  - Пользователю: user-guide.md
+  - Администрирование БЗ: admin-guide.md
+  - Технологии: technologies.md
+  - Архитектура: architecture.md
+  - Golden Eval: evals.md
+  - Установка и деплой: deployment.md
+  - Открыть приложение ↗: /

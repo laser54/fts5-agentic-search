@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -321,11 +321,13 @@ def create_app(
     evals_latest_path: Path | None = None,
     skill_generator_fn: SkillGeneratorFn | None = None,
     llm_health_fn: LLMHealthFn | None = None,
+    docs_site_dir: Path | None = None,
 ) -> FastAPI:
-    """Create configured FastAPI instance with REST/SSE routes and static Web UI."""
+    """Create configured FastAPI instance with REST/SSE routes, Web UI, and /docs portal."""
     app_settings = settings or get_settings()
     resolved_static = static_dir or Path("static")
     resolved_evals = evals_latest_path or Path("evals/results/latest.json")
+    resolved_docs_site = docs_site_dir or Path("docs_site")
     owns_runner = runner is None
     admin_failures: dict[str, list[float]] = {}
     llm_cache: dict[str, Any] = {"ts": 0.0, "value": None}
@@ -345,6 +347,8 @@ def create_app(
         title="fts5-agentic-search",
         version="0.1.0",
         description="Zero-Infra Agentic Knowledge Base on SQLite FTS5 & LangGraph",
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
         lifespan=lifespan,
     )
 
@@ -354,6 +358,31 @@ def create_app(
             StaticFiles(directory=resolved_static),
             name="static",
         )
+
+    if resolved_docs_site.exists():
+        fastapi_app.mount(
+            "/docs",
+            StaticFiles(directory=resolved_docs_site, html=True),
+            name="docs",
+        )
+    else:
+
+        @fastapi_app.get("/docs", include_in_schema=False)
+        @fastapi_app.get("/docs/", include_in_schema=False)
+        def docs_not_built() -> HTMLResponse:
+            return HTMLResponse(
+                content=(
+                    "<!doctype html><html lang='ru'><meta charset='utf-8'>"
+                    "<title>Документация не собрана</title>"
+                    "<body style='font-family:system-ui,sans-serif;padding:2rem;'>"
+                    "<h1>Портал документации не собран</h1>"
+                    "<p>Выполните <code>uv run --group docs mkdocs build --strict -d "
+                    "docs_site</code> "
+                    "или <a href='/api/docs'>откройте Swagger UI (/api/docs)</a>.</p>"
+                    "</body></html>"
+                ),
+                status_code=503,
+            )
 
     @fastapi_app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:

@@ -1,0 +1,33 @@
+.doc-shot {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 18px 42px -18px rgba(0, 0, 0, 0.45);
+  margin: 1rem 0 1.4rem;
+}
+
+.doc-shot-mobile {
+  max-width: 360px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.doc-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.md-typeset .grid.cards > ul > li {
+  border-radius: 12px;
+}
+
+.md-typeset figcaption {
+  font-size: 0.8rem;
+  opacity: 0.78;
+  margin-top: -0.9rem;
+  margin-bottom: 1.4rem;
+  text-align: center;
+}

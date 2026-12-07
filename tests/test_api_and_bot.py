@@ -528,3 +528,33 @@ def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
             )
     finally:
         runner.close()
+
+
+def test_docs_portal_and_swagger_routes(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    docs_dir = tmp_path / "docs_site"
+    docs_dir.mkdir()
+    (docs_dir / "index.html").write_text(
+        "<!doctype html><html><title>FTS5 Docs</title><body>MkDocs Portal</body></html>",
+        encoding="utf-8",
+    )
+
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+        docs_site_dir=docs_dir,
+    )
+    try:
+        with TestClient(app) as client:
+            portal = client.get("/docs/")
+            assert portal.status_code == 200
+            assert "MkDocs Portal" in portal.text
+
+            swagger = client.get("/api/docs")
+            assert swagger.status_code == 200
+            assert "Swagger UI" in swagger.text or "openapi" in swagger.text.lower()
+    finally:
+        runner.close()

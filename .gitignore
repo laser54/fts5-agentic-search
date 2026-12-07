@@ -47,6 +47,9 @@ data/*.json
 # Eval run artifacts (keep golden_dataset.json tracked)
 evals/results/
 
+# Compiled MkDocs static portal (generated at build time)
+docs_site/
+
 # OS & IDE files
 .DS_Store
 Thumbs.db
