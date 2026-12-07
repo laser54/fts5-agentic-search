@@ -8,17 +8,7 @@
 
 Система спроектирована для баз знаний малого и среднего размера (~500–10 000 документов) с высокими требованиями к точности условий (сроки, пороги, исключения, отрицания) и нулевой инфраструктурной нагрузке (**Zero-Infra**).
 
-```mermaid
-flowchart LR
-    Web["Web UI (Alpine.js + Tailwind)"] -->|REST / SSE| API["FastAPI Core (app/api.py)"]
-    TG["Telegram Bot (aiogram 3.x)"] -->|HTTP / SSE| API
-    API --> Graph["LangGraph StateGraph (app/graph.py)"]
-    Graph <-->|thread_id / loaded_docs| CP[("checkpoints.db (SqliteSaver + tg_sessions)")]
-    Graph -->|load| Skill["skills/{profile}/SKILL.md"]
-    Graph -->|tools| Search["Search Tools (app/search.py)"]
-    Search --> DB[("data/{profile}.db (SQLite FTS5 + trigram)")]
-    Graph <-->|OpenAI-compatible API| LLM["LLM Provider"]
-```
+![Архитектура FTS5 Agentic Search](assets/diagrams/system-overview.svg){ .doc-diagram }
 
 Ключевой принцип: оба клиентских интерфейса (**Web UI** и **Telegram-бот**) не содержат поисковой логики и работают с единым ядром в сервисе `api`.
 
@@ -217,22 +207,7 @@ class AgentState(TypedDict, total=False):
 
 ### 4.2 Топология графа и жизненный цикл запроса
 
-```mermaid
-flowchart TD
-    Start(["Сообщение + thread_id + profile"]) --> Load["Load Skill & Restore State (SqliteSaver)"]
-    Load --> Route{"Route & Rewrite"}
-    Route -->|"Достаточно данных в loaded_docs"| Answer["Generate Answer + Citations [#id]"]
-    Route -->|"Нужен поиск: Standalone -> 2–3 запроса"| Search["Execute Search (RRF FTS5 / Soft Category / list_catalog)"]
-    Search --> Decide{"Оценка кандидатов"}
-    Decide -->|"Нет нужных кандидатов и step_count < 3"| Search
-    Decide -->|"Найдены 1–3 релевантных doc_id"| Read["Read Full Docs (get_documents) + Verify"]
-    Decide -->|"Ничего не найдено / лимит step_count = 3 исчерпан"| NotFound["Abstention: NOT_FOUND + tried_queries"]
-    Read --> Verify{"Данных достаточно?"}
-    Verify -->|"Да + готов answer (fast-path)"| End(["END (ANSWER)"])
-    Verify -->|"Да (нужен отдельный формат)"| Answer
-    Verify -->|"Нет и step_count < 3"| Search
-    Verify -->|"Нет и step_count = 3"| NotFound
-```
+![Топология графа LangGraph](assets/diagrams/langgraph-flow.svg){ .doc-diagram }
 
 ### 4.3 Описание узлов и ключевых механик
 

@@ -46,23 +46,7 @@ score(d) = -sum( w_q / (20.0 + rank_q(d)) )
 
 ### 4. Цикл LangGraph и fast-path ответа
 
-```mermaid
-flowchart TD
-    Start(["Вопрос + thread_id"]) --> Load["load_skill: загрузка SKILL.md и кэша loaded_docs"]
-    Load --> Route{"route_and_rewrite"}
-    Route -->|"Ответ уже есть в loaded_docs"| Gen["generate_answer"]
-    Route -->|"Нужен поиск: 2–3 запроса"| Search["execute_search (RRF + soft category / list_catalog)"]
-    Search --> Cand{"evaluate_candidates"}
-    Cand -->|"Нужно уточнить и шаг < 3"| Search
-    Cand -->|"Выбраны 1–3 doc_id"| Read["read_and_verify (get_documents + проверка условий)"]
-    Cand -->|"Нет данных / шаг = 3"| NF["not_found (NOT_FOUND + tried_queries)"]
-    Read --> Verify{"Данных достаточно?"}
-    Verify -->|"Да + готов ответ (fast-path)"| Done(["END (ответ с [#id])"])
-    Verify -->|"Да (резервный формат)"| Gen
-    Verify -->|"Нет и шаг < 3"| Search
-    Verify -->|"Нет и шаг = 3"| NF
-    Gen --> Done
-```
+![Топология графа LangGraph и fast-path ответа](assets/diagrams/langgraph-flow.svg){ .doc-diagram }
 
 Когда полных текстов `loaded_docs` достаточно, узел `read_and_verify` сразу проверяет числовые пороги, отрицания, конфликты и формирует готовый ответ с цитатами `[#id]` за **один вызов LLM** (fast-path без дополнительного перехода в `generate_answer`).
 
