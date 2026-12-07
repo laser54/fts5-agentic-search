@@ -565,3 +565,53 @@ def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
             assert "event: done" in sse.text
     finally:
         runner.close()
+
+
+def test_lite_ui_and_diag_routes(tmp_path: Path) -> None:
+    import gzip
+
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+    try:
+        with TestClient(app) as client:
+            lite_get = client.get("/lite", headers={"Accept-Encoding": "gzip"})
+            assert lite_get.status_code == 200
+            assert lite_get.headers.get("content-encoding") == "gzip"
+            assert len(gzip.compress(lite_get.text.encode("utf-8"))) < 5000
+            assert "<script src=" not in lite_get.text
+            assert 'rel="stylesheet"' not in lite_get.text
+            assert "FTS5 Agentic · Lite" in lite_get.text
+
+            lite_post = client.post(
+                "/lite",
+                data={
+                    "message": "Сколько дней на возврат?",
+                    "profile": "support",
+                    "thread_id": "lite-thread-1",
+                },
+            )
+            assert lite_post.status_code == 200
+            assert "14 дней" in lite_post.text
+            assert 'href="/lite/doc/support/1"' in lite_post.text
+            assert 'value="lite-thread-1"' in lite_post.text
+
+            lite_doc = client.get("/lite/doc/support/1")
+            assert lite_doc.status_code == 200
+            assert "Товар можно вернуть в течение 14 дней" in lite_doc.text
+
+            diag_page = client.get("/lite/diag", headers={"Accept-Encoding": "gzip"})
+            assert diag_page.status_code == 200
+            assert len(gzip.compress(diag_page.text.encode("utf-8"))) < 4000
+
+            chunk = client.get("/api/diag/chunk?kb=16", headers={"Accept-Encoding": "gzip"})
+            assert chunk.status_code == 200
+            assert chunk.headers.get("content-encoding") is None
+            assert len(chunk.content) == 16 * 1024
+    finally:
+        runner.close()
