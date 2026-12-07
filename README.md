@@ -100,14 +100,14 @@ flowchart TD
 
 ### Два интерфейса поверх единого FastAPI
 
-| Элемент | Web UI (`FastAPI` + Vanilla JS + CSS) | Telegram-бот (`aiogram 3.x`) |
+| Элемент | Web UI (`FastAPI` + `Alpine.js` + `Tailwind`) | Telegram-бот (`aiogram 3.x`, Bot API 9.5) |
 |---|---|---|
 | **Хранение `thread_id`** | В браузере (`localStorage`) | Таблица `tg_sessions` в `checkpoints.db` |
 | **Продолжение диалога** | Обычная отправка сообщения в чате | Любое сообщение уходит в активный `active_thread_id` |
-| **Новый вопрос** | Кнопка «Новый вопрос» в шапке -> новый UUID | Кнопка «🔄 Новый вопрос» (и `/new`) -> новый UUID |
-| **Прогресс поиска** | Левая колонка Search Trace через SSE | Редактирование одного статусного сообщения (`🔍 Ищу...` -> `📄 Читаю #142...`) |
-| **Переключение базы** | Выпадающий список баз и скиллов | Кнопка «📚 Сменить базу» |
-| **Доступ** | Открытая витрина (или инвайт-код для живых запросов) | Приватный `allowlist` по `telegram_user_id` |
+| **Новый вопрос** | Кнопка «Новый вопрос» в шапке -> новый UUID | Кнопка «🔄 Новый вопрос» (`/new`, стилизованная `ButtonStyle`) -> новый UUID |
+| **Прогресс поиска** | Панель Search Trace через SSE | Стриминг через `sendMessageDraft` (Bot API 9.5) + индикатор `typing` (fallback на `edit_text`) |
+| **Переключение базы** | Выпадающий список баз и скиллов | Кнопка «📚 Сменить базу» (`/profile`) и статус `/status` |
+| **Доступ** | Открытая витрина (или инвайт-код для живых запросов) + `/docs/` | Приватный `allowlist` по `telegram_user_id` |
 
 Детальные SQL-схемы, контракты SSE-событий и типизация `AgentState` вынесены в [docs/architecture.md](docs/architecture.md).
 
@@ -118,7 +118,7 @@ flowchart TD
 - **Язык и валидация:** Python 3.12+, Pydantic v2
 - **Оркестрация агента:** LangGraph (`StateGraph`, `SqliteSaver`, streaming), LLM через OpenAI-compatible API
 - **Поиск и хранилище:** SQLite, FTS5 (`bm25`, `trigram`), `pymorphy3`
-- **Backend и клиенты:** FastAPI (REST + SSE), статический фронтенд без сторонних JS-фреймворков (чистый Vanilla JS + кастомный CSS, каждый файл `<= 12 КБ` gzip), `aiogram 3.x` (long polling)
+- **Backend и клиенты:** FastAPI (REST + SSE), статический фронтенд (`Alpine.js` + `Tailwind CSS` локально в `static/vendor/` + `MkDocs Material` на `/docs/`), `aiogram 3.x` (long polling, Bot API 9.5 `sendMessageDraft` + `ButtonStyle`)
 - **Деплой:** Docker Compose (`api` + `bot`) на VPS под HTTPS
 
 ---
@@ -152,11 +152,12 @@ fts5-agentic-search/
     baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
   tests/                        # Модульные тесты pytest (БД, RRF, импортёр, граф, API и бот)
   evals/                        # Golden Dataset и раннер оценки Baseline vs Agentic (в работе)
+  mkdocs.yml                    # Портал документации (/docs/) на MkDocs Material (zero CDN)
   static/
-    index.html                  # Web UI (история, чат, Search Trace, Инспектор) + модальные окна
-    app.js                      # Клиентская логика (Vanilla JS): SSE, localStorage-треды и LLM-статус
-    admin.js                    # Лениво подгружаемый модуль «Управление БЗ» (файлы, записи БД, SKILL.md)
-    styles.css                  # Стилизация тем, citation pills и диалогов (каждый файл ≤ 12 КБ gzip)
+    index.html                  # Web UI (история, чат, Search Trace, Инспектор, Управление БЗ, ссылка на GitHub)
+    app.js                      # Клиентская логика (Alpine.js): SSE, localStorage-треды, админка БЗ и LLM-статус
+    styles.css                  # Стилизация тем, citation pills и диалогов
+    vendor/                     # Локальные alpine.min.js, tailwindcss.js и woff2-шрифты (без внешних CDN)
   data/                         # Локальные файлы *.db (исключены из Git)
   .env.example                  # Шаблон переменных окружения для self-host запуска
   .dockerignore                 # Исключения Docker-контекста (.venv, .env, data/, *.db)
@@ -195,7 +196,7 @@ cp .env.example .env
 | `ENABLE_WEB_UPLOAD` | Нет | Включить управление базой знаний и загрузку файлов через Web UI (`true`/`false`) | `true` |
 | `MAX_UPLOAD_MB` | Нет | Максимальный размер одного загружаемого файла через Web UI (МБ) | `25` |
 | `TELEGRAM_BOT_TOKEN` | Для бота | Токен бота от `@BotFather` | *(пусто)* |
-| `TELEGRAM_ALLOWLIST` | Для бота | Разрешённые числовые `telegram_user_id` через запятую (пусто = доступ закрыт всем) | `123456789` |
+| `TELEGRAM_ALLOWLIST` | Для бота | Разрешённые `telegram_user_id` через запятую, либо `*` для публичного бота (пусто = доступ закрыт) | `123456789` или `*` |
 | `API_BASE_URL` | Для бота | Адрес ядра FastAPI для тонкого клиента бота (`http://api:8000` в Compose, `http://127.0.0.1:8000` локально) | `http://api:8000` |
 
 ### 2. Запуск через Docker Compose

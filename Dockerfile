@@ -10,16 +10,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_LINK_MODE=copy
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --group docs --no-install-project
 
-COPY README.md ./
+COPY README.md mkdocs.yml ./
+COPY docs ./docs
 COPY app ./app
 COPY scripts ./scripts
 COPY static ./static
 COPY skills ./skills
 COPY skills ./skills_seed
 
-RUN uv sync --frozen --no-dev && mkdir -p /app/data /app/skills
+RUN uv sync --frozen --no-dev --group docs \
+    && .venv/bin/mkdocs build --strict -d /app/docs_site \
+    && mkdir -p /app/data /app/skills
 
 EXPOSE 8000
 

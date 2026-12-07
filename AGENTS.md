@@ -22,7 +22,7 @@
 1. **Zero-Infra подход (без тяжёлых внешних сервисов):**
    - Запрещены внешние векторные БД (`Pinecone`, `Qdrant`, `Milvus`, `Chroma`, `Weaviate`).
    - Запрещены брокеры и внешние кэши (`Redis`, `Celery`, `RabbitMQ`).
-   - Запрещены Node.js/SPA-фреймворки и сборщики (`React`, `Next.js`, `Vite`, `Webpack`). Web UI — это статический `static/index.html` на чистом Vanilla JS + кастомном CSS (каждый статический файл `≤ 12 КБ` gzip).
+   - Запрещены Node.js/SPA-фреймворки и сборщики (`React`, `Next.js`, `Vite`, `Webpack`). Web UI — это статический `static/index.html` на локальных `Alpine.js` + `Tailwind CSS` (`static/vendor/`) с системными/локальными шрифтами, а документация (`/docs/`) собирается статически через `MkDocs Material` без внешних CDN.
    - Единственное допустимое расширение векторного поиска (строго post-MVP и только если Golden Eval покажет просадку на перефразированиях) — `sqlite-vec` внутри того же файла SQLite.
 2. **Строгий запрет галлюцинаций и генерации доменного контента:**
    - LLM отвечает **исключительно** на основании полных текстов документов, полученных через `get_documents` или сохранённых в `loaded_docs` текущего треда, с обязательным указанием ссылок `[#doc_id]`.
@@ -79,11 +79,12 @@ fts5-agentic-search/
   evals/
     golden_dataset.json         # Набор из 30–50 сложных тестовых сценариев (далее)
     run.py                      # Прогон Baseline vs Agentic Search и сохранение отчёта (далее)
+  mkdocs.yml                    # Конфигурация статического портала документации (/docs)
   static/
-    index.html                  # Web UI: оболочка чата, история диалогов, Search Trace, Инспектор
-    app.js                      # Клиентская логика (Vanilla JS: SSE, localStorage-история, LLM-статус)
-    admin.js                    # Лениво подгружаемый модуль «Управление БЗ» (импорт, записи БД, SKILL.md)
-    styles.css                  # Стили и светлая/тёмная темы Web UI (≤ 12 КБ gzip на каждый файл)
+    index.html                  # Web UI: оболочка чата, история диалогов, Search Trace, Инспектор, Управление БЗ
+    app.js                      # Клиентская логика (Alpine.js: SSE, localStorage-история, админка БЗ, LLM-статус)
+    styles.css                  # Стили и светлая/тёмная темы Web UI
+    vendor/                     # Локальные alpine.min.js, tailwindcss.js и woff2-шрифты (без CDN и Node.js)
   data/                         # Базы SQLite (*.db), не отслеживаются в Git
   docs/
     architecture.md             # Подробная архитектурная спецификация
@@ -96,8 +97,8 @@ fts5-agentic-search/
 - `app/schemas.py`: единый источник истины для контрактов обмена между `graph.py`, `api.py`, `bot.py` и `evals/run.py` (`Pydantic v2`).
 - `app/skill_generator.py`: сэмплирует документы профиля и формирует черновик `SKILL.md` через настроенную LLM.
 - `app/graph.py`: определяет `AgentState` и компилирует `StateGraph` с `SqliteSaver`. Читает `skills/<profile>-qa/SKILL.md` (или `skills/<profile>/SKILL.md`) в узле `load_skill`, кэширует открытые тексты в `loaded_docs`, контролирует лимит шагов и формирует структурированный результат (`ANSWER` / `NOT_FOUND`).
-- `app/api.py`: маршруты FastAPI (`GET /`, `GET /health`, `GET /api/llm/status`, `GET /api/profiles`, `POST /api/chat`, `POST /api/chat/stream`, `GET /api/documents/{profile}/{doc_id}`, `GET /api/evals/latest`, `GET/PUT /api/tg/session/{user_id}` и админские `/api/admin/verify`, `/api/profiles/{profile}/import|sources|skill|skill/generate`), раздача `static/`.
-- `app/bot.py`: long polling на `aiogram 3.x`, проверка `telegram_user_id` по `allowlist`, хранение `active_thread_id` и `profile` через API/SQLite (`tg_sessions`), редактирование одного статусного сообщения по SSE-событиям (`🔍 Ищу...` -> `📄 Читаю #142...`), кнопки `🔄 Новый вопрос` (`/new`) и `📚 Сменить базу`.
+- `app/api.py`: маршруты FastAPI (`GET /`, `GET /health`, `GET /api/llm/status`, `GET /api/profiles`, `POST /api/chat`, `POST /api/chat/stream`, `GET /api/documents/{profile}/{doc_id}`, `GET /api/evals/latest`, `GET/PUT /api/tg/session/{user_id}` и админские `/api/admin/verify`, `/api/profiles/{profile}/import|sources|documents|skill|skill/generate`), раздача `static/` и `/docs/`.
+- `app/bot.py`: long polling на `aiogram 3.x` (Bot API 9.5: стриминг прогресса через `send_message_draft` с fallback на `edit_text`, индикатор `typing`, HTML-форматирование и `ButtonStyle`-кнопки), проверка `telegram_user_id` по `allowlist`, хранение `active_thread_id` и `profile` через API/SQLite (`tg_sessions`), кнопки `🔄 Новый вопрос` (`/new`), `📚 Сменить базу` (`/profile`), `ℹ️ Статус` (`/status`) и открытие первоисточников `[#id]`.
 
 ---
 

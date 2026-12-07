@@ -2,15 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
-from typing import TypeVar
+from types import SimpleNamespace
+from typing import Any, TypeVar
 
+from aiogram.enums import ButtonStyle
+from aiogram.exceptions import TelegramBadRequest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app.api import create_app
-from app.bot import format_final_message, format_status_text, parse_allowlist
+from app.bot import (
+    _answer_inline_keyboard,
+    _main_keyboard,
+    build_router,
+    format_document_html,
+    format_draft_html,
+    format_final_message,
+    format_status_text,
+    is_public_allowlist,
+    markdown_to_telegram_html,
+    parse_allowlist,
+    split_telegram_html,
+)
 from app.config import Settings
 from app.db import get_connection, init_knowledge_db, insert_documents_bulk
 from app.graph import AgentRunner
@@ -19,8 +35,11 @@ from app.schemas import (
     CandidateDecision,
     ChatResponse,
     DocumentInput,
+    DocumentRecord,
     LLMStatusResponse,
+    ProfileInfo,
     RouteDecision,
+    TgSession,
     TokenUsage,
     VerifyDecision,
 )
@@ -112,8 +131,9 @@ def test_api_rest_sse_documents_and_sessions(tmp_path: Path) -> None:
 
             index_res = client.get("/")
             assert index_res.status_code == 200
-            assert "/static/app.js" in index_res.text
-            assert "FTS5 Agentic" in index_res.text
+            assert "agenticSearchApp" in index_res.text
+            assert "/docs/" in index_res.text
+            assert "https://github.com/laser54/fts5-agentic-search" in index_res.text
 
             profiles = client.get("/api/profiles")
             assert profiles.status_code == 200
@@ -212,6 +232,10 @@ def test_api_web_access_code_protection(tmp_path: Path) -> None:
 def test_bot_helpers_allowlist_and_formatting() -> None:
     assert parse_allowlist("") == set()
     assert parse_allowlist(" 111, 222; bad 333 ") == {111, 222, 333}
+    assert is_public_allowlist("*") is True
+    assert is_public_allowlist("public") is True
+    assert is_public_allowlist("") is False
+    assert is_public_allowlist("123") is False
 
     search_status = format_status_text(
         "search",
@@ -236,7 +260,8 @@ def test_bot_helpers_allowlist_and_formatting() -> None:
         )
     )
     assert "Обнаружено расхождение" in answer_msg
-    assert "Источники: #1" in answer_msg
+    assert "Источники:" in answer_msg
+    assert "#1" in answer_msg
 
     nf_msg = format_final_message(
         ChatResponse(
@@ -250,6 +275,235 @@ def test_bot_helpers_allowlist_and_formatting() -> None:
     )
     assert "NOT_FOUND" not in nf_msg or "Проверенные запросы" in nf_msg
     assert "дроны" in nf_msg
+
+    # HTML escaping and Markdown conversion
+    html_out = markdown_to_telegram_html("Срок **14 дней** <script>alert(1)</script> [#1]\n- пункт")
+    assert "<b>14 дней</b>" in html_out
+    assert "&lt;script&gt;" in html_out
+    assert "<code>[#1]</code>" in html_out
+    assert "• пункт" in html_out
+
+    # Streaming draft and document card formatting
+    draft_html = format_draft_html("sadd", ["Шаг 1/3: ищу «РКПД»"])
+    assert "<code>sadd</code>" in draft_html
+    assert "Шаг 1/3" in draft_html
+
+    doc_html = format_document_html(
+        "support",
+        DocumentRecord(
+            id=1,
+            title="Возврат <товара>",
+            category="returns",
+            tags="возврат",
+            body="Текст регламента & детали",
+            updated_at="2026-12-01",
+        ),
+    )
+    assert "Документ #1" in doc_html
+    assert "&lt;товара&gt;" in doc_html
+    assert "&amp;" in doc_html
+    assert "<blockquote expandable>" in doc_html
+
+    # Styled keyboards (Bot API 9.5 ButtonStyle)
+    reply_kb = _main_keyboard()
+    assert reply_kb.keyboard[0][0].style == ButtonStyle.PRIMARY
+
+    inline_kb = _answer_inline_keyboard(
+        ChatResponse(
+            thread_id="t3",
+            profile="support",
+            status="ANSWER",
+            answer="OK [#1]",
+            citations=[1, 2],
+        )
+    )
+    assert inline_kb.inline_keyboard[0][0].callback_data == "doc:support:1"
+    assert inline_kb.inline_keyboard[-1][0].style == ButtonStyle.PRIMARY
+
+    chunks = split_telegram_html("Первая строка\n\nВторая строка", max_len=16)
+    assert len(chunks) == 2
+
+
+def test_bot_router_streaming_drafts_typing_and_doc_callback(tmp_path: Path) -> None:
+    settings, _ = _prepare_api_test_env(tmp_path)
+    settings.telegram_allowlist = "777"
+
+    class _FakeBot:
+        def __init__(self, *, fail_draft: bool = False) -> None:
+            self.id = 123456
+            self.fail_draft = fail_draft
+            self.actions: list[str] = []
+            self.drafts: list[dict[str, Any]] = []
+
+        async def send_chat_action(self, chat_id: int, action: str, **_kw: Any) -> bool:
+            self.actions.append(f"{chat_id}:{action}")
+            return True
+
+        async def send_message_draft(
+            self,
+            chat_id: int,
+            draft_id: int,
+            text: str,
+            parse_mode: str | None = None,
+            **_kw: Any,
+        ) -> bool:
+            if self.fail_draft:
+                raise TelegramBadRequest(method=None, message="draft unsupported")  # type: ignore[arg-type]
+            self.drafts.append(
+                {
+                    "chat_id": chat_id,
+                    "draft_id": draft_id,
+                    "text": text,
+                    "parse_mode": parse_mode,
+                }
+            )
+            return True
+
+    class _FakeStatusMessage:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.edits: list[dict[str, Any]] = []
+
+        async def edit_text(self, text: str, **kwargs: Any) -> None:
+            self.text = text
+            self.edits.append({"text": text, **kwargs})
+
+    class _FakeMessage:
+        def __init__(self, uid: int, text: str, bot: _FakeBot) -> None:
+            self.from_user = SimpleNamespace(id=uid)
+            self.chat = SimpleNamespace(id=uid)
+            self.message_id = 42
+            self.text = text
+            self.bot = bot
+            self.replies: list[dict[str, Any]] = []
+
+        async def answer(self, text: str, **kwargs: Any) -> _FakeStatusMessage:
+            msg = _FakeStatusMessage(text)
+            self.replies.append({"text": text, "msg": msg, **kwargs})
+            return msg
+
+    class _FakeCallback:
+        def __init__(self, uid: int, data: str, bot: _FakeBot) -> None:
+            self.from_user = SimpleNamespace(id=uid)
+            self.data = data
+            self.message = _FakeMessage(uid, "", bot)
+            self.answers: list[tuple[str | None, bool]] = []
+
+        async def answer(self, text: str | None = None, show_alert: bool = False) -> None:
+            self.answers.append((text, show_alert))
+
+    class _FakeApi:
+        async def get_session(self, _uid: int) -> TgSession:
+            return TgSession(
+                user_id=777,
+                active_thread_id="tg-thread-1",
+                profile="support",
+                updated_at="2026-12-07T00:00:00Z",
+            )
+
+        async def upsert_session(
+            self,
+            user_id: int,
+            active_thread_id: str,
+            profile: str,
+        ) -> TgSession:
+            return TgSession(
+                user_id=user_id,
+                active_thread_id=active_thread_id,
+                profile=profile,
+                updated_at="2026-12-07T00:00:00Z",
+            )
+
+        async def get_profiles(self) -> list[ProfileInfo]:
+            return [ProfileInfo(id="support", title="Support QA", doc_count=1, has_skill=True)]
+
+        async def get_document(self, _profile: str, doc_id: int) -> DocumentRecord | None:
+            if doc_id != 1:
+                return None
+            return DocumentRecord(
+                id=1,
+                title="Возврат товара",
+                category="returns_refunds",
+                tags="возврат",
+                body="Товар можно вернуть в течение 14 дней.",
+                updated_at="2026-12-07",
+            )
+
+        async def stream_chat(self, **_kw: Any):
+            await asyncio.sleep(0.02)
+            yield (
+                "search",
+                {"node": "execute_search", "step": 1, "data": {"queries": ["возврат"]}},
+            )
+            yield ("read_docs", {"node": "read_and_verify", "step": 1, "data": {"doc_ids": [1]}})
+            yield (
+                "done",
+                ChatResponse(
+                    thread_id="tg-thread-1",
+                    profile="support",
+                    status="ANSWER",
+                    answer="Возврат возможен в течение 14 дней [#1].",
+                    citations=[1],
+                    step_count=1,
+                    latency_ms=120.0,
+                ).model_dump(),
+            )
+
+    router = build_router(settings, _FakeApi())  # type: ignore[arg-type]
+    msg_handler = next(
+        h.callback
+        for h in router.message.handlers
+        if h.callback.__name__ == "handle_question"
+    )
+    doc_handler = next(
+        h.callback
+        for h in router.callback_query.handlers
+        if h.callback.__name__ == "on_document_requested"
+    )
+
+    async def _scenario() -> None:
+        # 1. Unauthorized user receives their numeric ID
+        bot_ok = _FakeBot()
+        denied_msg = _FakeMessage(999, "привет", bot_ok)
+        await msg_handler(denied_msg)
+        assert "999" in denied_msg.replies[0]["text"]
+
+        # 2. Authorized user gets typing + send_message_draft streaming + final HTML answer
+        ok_msg = _FakeMessage(777, "Сколько дней на возврат?", bot_ok)
+        await msg_handler(ok_msg)
+        assert any("typing" in act for act in bot_ok.actions)
+        assert len(bot_ok.drafts) >= 1
+        final_reply = ok_msg.replies[-1]
+        assert "14 дней" in final_reply["text"]
+        assert final_reply["reply_markup"].inline_keyboard[0][0].callback_data == "doc:support:1"
+
+        # 3. Document callback fetches and sends source card
+        cb = _FakeCallback(777, "doc:support:1", bot_ok)
+        await doc_handler(cb)
+        assert "Товар можно вернуть в течение 14 дней" in cb.message.replies[0]["text"]
+
+        # 4. Graceful fallback to edit_text when send_message_draft is rejected
+        bot_fb = _FakeBot(fail_draft=True)
+        fb_msg = _FakeMessage(777, "Сколько дней на возврат?", bot_fb)
+        await msg_handler(fb_msg)
+        assert len(fb_msg.replies) == 1
+        status_obj = fb_msg.replies[0]["msg"]
+        assert any("14 дней" in edit["text"] for edit in status_obj.edits)
+
+        # 5. Public allowlist ('*') grants access to arbitrary user IDs
+        pub_settings = settings.model_copy(update={"telegram_allowlist": "*"})
+        pub_router = build_router(pub_settings, _FakeApi())  # type: ignore[arg-type]
+        pub_handler = next(
+            h.callback
+            for h in pub_router.message.handlers
+            if h.callback.__name__ == "handle_question"
+        )
+        pub_bot = _FakeBot()
+        pub_msg = _FakeMessage(999, "Сколько дней на возврат?", pub_bot)
+        await pub_handler(pub_msg)
+        assert "14 дней" in pub_msg.replies[-1]["text"]
+
+    asyncio.run(_scenario())
 
 
 def test_admin_kb_upload_sources_and_skill_generation(tmp_path: Path) -> None:
@@ -532,37 +786,41 @@ def test_admin_document_crud_and_fts5_reindex(tmp_path: Path) -> None:
 
 
 def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
-    import gzip
-
     settings, evals_path = _prepare_api_test_env(tmp_path)
     runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    docs_site = tmp_path / "docs_site"
+    docs_site.mkdir(parents=True, exist_ok=True)
+    (docs_site / "index.html").write_text(
+        "<!doctype html><html><body><h1>Docs Portal</h1></body></html>",
+        encoding="utf-8",
+    )
     app = create_app(
         settings=settings,
         runner=runner,
         static_dir=Path("static"),
         evals_latest_path=evals_path,
+        docs_site_dir=docs_site,
     )
     try:
         with TestClient(app) as client:
             ui = client.get("/", headers={"Accept-Encoding": "gzip"})
             assert ui.status_code == 200
             assert ui.headers.get("content-encoding") == "gzip"
-            assert "/static/styles.css" in ui.text
-            assert "/static/app.js" in ui.text
-            assert "alpine" not in ui.text.lower()
-            assert "tailwind" not in ui.text.lower()
-            assert "vendor/fonts" not in ui.text
+            assert "/static/vendor/alpine.min.js" in ui.text
+            assert "/static/vendor/tailwindcss.js" in ui.text
+            assert "/docs/" in ui.text
+            assert "https://github.com/laser54/fts5-agentic-search" in ui.text
 
-            for asset_path in ["/static/styles.css", "/static/app.js", "/static/admin.js"]:
-                asset = client.get(asset_path, headers={"Accept-Encoding": "gzip"})
-                assert asset.status_code == 200
-                assert asset.headers.get("content-encoding") == "gzip"
+            css = client.get(
+                "/static/styles.css",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            assert css.status_code == 200
+            assert css.headers.get("content-encoding") == "gzip"
 
-            # Mobile DPI safety check: keep every static file <= 12 KB gzipped.
-            for p in Path("static").rglob("*"):
-                if p.is_file():
-                    gz_len = len(gzip.compress(p.read_bytes()))
-                    assert gz_len <= 12288, f"{p.as_posix()} gzip size {gz_len} B exceeds 12288 B"
+            docs_page = client.get("/docs/")
+            assert docs_page.status_code == 200
+            assert "Docs Portal" in docs_page.text
 
             sse = client.post(
                 "/api/chat/stream",
@@ -576,9 +834,7 @@ def test_gzip_static_ui_and_sse_bypass(tmp_path: Path) -> None:
         runner.close()
 
 
-def test_lite_ui_and_diag_routes(tmp_path: Path) -> None:
-    import gzip
-
+def test_docs_fallback_503_when_site_not_built(tmp_path: Path) -> None:
     settings, evals_path = _prepare_api_test_env(tmp_path)
     runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
     app = create_app(
@@ -586,41 +842,14 @@ def test_lite_ui_and_diag_routes(tmp_path: Path) -> None:
         runner=runner,
         static_dir=Path("static"),
         evals_latest_path=evals_path,
+        docs_site_dir=tmp_path / "missing_docs_site",
     )
     try:
         with TestClient(app) as client:
-            lite_get = client.get("/lite", headers={"Accept-Encoding": "gzip"})
-            assert lite_get.status_code == 200
-            assert lite_get.headers.get("content-encoding") == "gzip"
-            assert len(gzip.compress(lite_get.text.encode("utf-8"))) < 5000
-            assert "<script src=" not in lite_get.text
-            assert 'rel="stylesheet"' not in lite_get.text
-            assert "FTS5 Agentic · Lite" in lite_get.text
-
-            lite_post = client.post(
-                "/lite",
-                data={
-                    "message": "Сколько дней на возврат?",
-                    "profile": "support",
-                    "thread_id": "lite-thread-1",
-                },
-            )
-            assert lite_post.status_code == 200
-            assert "14 дней" in lite_post.text
-            assert 'href="/lite/doc/support/1"' in lite_post.text
-            assert 'value="lite-thread-1"' in lite_post.text
-
-            lite_doc = client.get("/lite/doc/support/1")
-            assert lite_doc.status_code == 200
-            assert "Товар можно вернуть в течение 14 дней" in lite_doc.text
-
-            diag_page = client.get("/lite/diag", headers={"Accept-Encoding": "gzip"})
-            assert diag_page.status_code == 200
-            assert len(gzip.compress(diag_page.text.encode("utf-8"))) < 4000
-
-            chunk = client.get("/api/diag/chunk?kb=16", headers={"Accept-Encoding": "gzip"})
-            assert chunk.status_code == 200
-            assert chunk.headers.get("content-encoding") is None
-            assert len(chunk.content) == 16 * 1024
+            docs_page = client.get("/docs/")
+            assert docs_page.status_code == 503
+            assert "/api/docs" in docs_page.text
+            swagger = client.get("/api/docs")
+            assert swagger.status_code == 200
     finally:
         runner.close()

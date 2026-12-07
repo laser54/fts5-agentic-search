@@ -22,7 +22,6 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
-    PlainTextResponse,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
@@ -46,7 +45,6 @@ from app.db import (
 )
 from app.graph import AgentRunner
 from app.importer import SUPPORTED_IMPORT_EXTENSIONS, import_file_to_db
-from app.lite_ui import render_lite_diag_page, render_lite_doc_page, render_lite_page
 from app.schemas import (
     AdminDocumentItem,
     AdminDocumentListResponse,
@@ -331,10 +329,7 @@ class _SkipSSEGZipMiddleware:
         self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope.get("path") in {
-            "/api/chat/stream",
-            "/api/diag/chunk",
-        }:
+        if scope["type"] == "http" and scope.get("path") == "/api/chat/stream":
             await self._app(scope, receive, send)
             return
         await self._gzip(scope, receive, send)
@@ -347,11 +342,13 @@ def create_app(
     evals_latest_path: Path | None = None,
     skill_generator_fn: SkillGeneratorFn | None = None,
     llm_health_fn: LLMHealthFn | None = None,
+    docs_site_dir: Path | None = None,
 ) -> FastAPI:
-    """Create configured FastAPI instance with REST/SSE routes and static Web UI."""
+    """Create configured FastAPI instance with REST/SSE routes, Web UI, and /docs portal."""
     app_settings = settings or get_settings()
     resolved_static = static_dir or Path("static")
     resolved_evals = evals_latest_path or Path("evals/results/latest.json")
+    resolved_docs_site = docs_site_dir or Path("docs_site")
     owns_runner = runner is None
     admin_failures: dict[str, list[float]] = {}
     llm_cache: dict[str, Any] = {"ts": 0.0, "value": None}
@@ -371,6 +368,8 @@ def create_app(
         title="fts5-agentic-search",
         version="0.1.0",
         description="Zero-Infra Agentic Knowledge Base on SQLite FTS5 & LangGraph",
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
         lifespan=lifespan,
     )
     fastapi_app.add_middleware(_SkipSSEGZipMiddleware, minimum_size=500)
@@ -382,105 +381,37 @@ def create_app(
             name="static",
         )
 
+    if resolved_docs_site.exists():
+        fastapi_app.mount(
+            "/docs",
+            StaticFiles(directory=resolved_docs_site, html=True),
+            name="docs",
+        )
+    else:
+
+        @fastapi_app.get("/docs", include_in_schema=False)
+        @fastapi_app.get("/docs/", include_in_schema=False)
+        def docs_not_built() -> HTMLResponse:
+            return HTMLResponse(
+                content=(
+                    "<!doctype html><html lang='ru'><meta charset='utf-8'>"
+                    "<title>Документация не собрана</title>"
+                    "<body style='font-family:system-ui,sans-serif;padding:2rem;'>"
+                    "<h1>Портал документации не собран</h1>"
+                    "<p>Выполните <code>uv run --group docs mkdocs build --strict -d "
+                    "docs_site</code> "
+                    "или <a href='/api/docs'>откройте Swagger UI (/api/docs)</a>.</p>"
+                    "</body></html>"
+                ),
+                status_code=503,
+            )
+
     @fastapi_app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
         index_path = resolved_static / "index.html"
         if not index_path.exists():
             raise HTTPException(status_code=404, detail="Web UI index.html not found.")
         return FileResponse(index_path)
-
-    @fastapi_app.get("/lite", include_in_schema=False)
-    def serve_lite_get(
-        profile: str | None = None,
-        thread_id: str | None = None,
-    ) -> HTMLResponse:
-        profiles = _discover_profiles(app_settings)
-        active_profile = _validate_profile_name(profile or app_settings.default_profile)
-        active_thread = (thread_id or "").strip() or str(uuid.uuid4())
-        html_body = render_lite_page(
-            profiles=profiles,
-            active_profile=active_profile,
-            thread_id=active_thread,
-            auth_required=bool(app_settings.web_access_code.strip()),
-        )
-        return HTMLResponse(content=html_body, headers={"Cache-Control": "no-store"})
-
-    @fastapi_app.post("/lite", include_in_schema=False)
-    async def serve_lite_post(
-        request: Request,
-        message: Annotated[str, Form()] = "",
-        profile: Annotated[str, Form()] = "",
-        thread_id: Annotated[str, Form()] = "",
-        access_code: Annotated[str, Form()] = "",
-    ) -> HTMLResponse:
-        profiles = _discover_profiles(app_settings)
-        active_profile = _validate_profile_name(profile or app_settings.default_profile)
-        active_thread = thread_id.strip() or str(uuid.uuid4())
-        auth_required = bool(app_settings.web_access_code.strip())
-        cleaned_msg = message.strip()
-
-        error_text = ""
-        response = None
-        status_code = 200
-        try:
-            _check_access_code(app_settings, access_code)
-            resolved_prof = _resolve_target_profile(active_profile)
-            if not cleaned_msg:
-                error_text = "Введите текст вопроса."
-            else:
-                active_runner: AgentRunner = request.app.state.runner
-                response = await run_in_threadpool(
-                    active_runner.invoke,
-                    cleaned_msg,
-                    active_thread,
-                    resolved_prof,
-                )
-        except HTTPException as exc:
-            status_code = exc.status_code
-            error_text = str(exc.detail)
-
-        html_body = render_lite_page(
-            profiles=profiles,
-            active_profile=active_profile,
-            thread_id=active_thread,
-            auth_required=auth_required,
-            access_code=access_code,
-            query=cleaned_msg,
-            response=response,
-            error_text=error_text,
-        )
-        return HTMLResponse(
-            content=html_body,
-            status_code=status_code,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    @fastapi_app.get("/lite/doc/{profile}/{doc_id}", include_in_schema=False)
-    def serve_lite_doc(profile: str, doc_id: int) -> HTMLResponse:
-        safe_profile = _validate_profile_name(profile)
-        db_path = app_settings.profile_db_path(safe_profile)
-        if not db_path.exists():
-            raise HTTPException(status_code=404, detail=f"Profile '{safe_profile}' not found.")
-        with get_connection(db_path) as conn:
-            records = get_documents(conn, [doc_id], max_docs=1)
-        if not records:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Document #{doc_id} not found in '{safe_profile}'.",
-            )
-        return HTMLResponse(content=render_lite_doc_page(safe_profile, records[0]))
-
-    @fastapi_app.get("/lite/diag", include_in_schema=False)
-    def serve_lite_diag() -> HTMLResponse:
-        return HTMLResponse(content=render_lite_diag_page(), headers={"Cache-Control": "no-store"})
-
-    @fastapi_app.get("/api/diag/chunk", include_in_schema=False)
-    def serve_diag_chunk(kb: int = 8) -> PlainTextResponse:
-        clamped_kb = max(1, min(kb, 64))
-        return PlainTextResponse(
-            content="A" * (clamped_kb * 1024),
-            headers={"Cache-Control": "no-store"},
-        )
 
     @fastapi_app.get("/health")
     def health() -> dict[str, Any]:

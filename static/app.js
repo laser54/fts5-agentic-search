@@ -1,929 +1,1569 @@
-(() => {
-  "use strict";
-
-  const HISTORY_KEY = "fts5_conversations_v1";
+function agenticSearchApp() {
+  const HISTORY_STORAGE_KEY = "fts5_conversations_v1";
   const HISTORY_OPEN_KEY = "fts5_history_open";
-  const MAX_CONVS = 40;
-  const $ = (id) => document.getElementById(id);
+  const MAX_SAVED_CONVERSATIONS = 40;
 
-  const state = {
+  return {
     theme: localStorage.getItem("fts5_theme") || "dark",
     profiles: [],
     selectedProfile: localStorage.getItem("fts5_profile") || "support",
-    threadId: localStorage.getItem("fts5_thread_id") || newId(),
+    threadId:
+      localStorage.getItem("fts5_thread_id") ||
+      (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
     authRequired: false,
     accessCode: localStorage.getItem("fts5_access_code") || "",
+    accessCodeDraft: "",
+
     adminAuthRequired: false,
     webUploadEnabled: true,
     maxUploadMb: 25,
     adminCode: sessionStorage.getItem("fts5_admin_code") || "",
+    adminCodeDraft: "",
+    showAdminCode: false,
     adminUnlocked: false,
-    llmStatus: { status: "checking", model: "", provider: "", latencyMs: null, detail: "Проверка подключения к LLM..." },
+    adminAuthError: "",
+    adminVerifying: false,
+
+    llmStatus: {
+      status: "checking",
+      model: "",
+      provider: "",
+      latencyMs: null,
+      detail: "Проверка подключения к LLM...",
+      checkedAt: "",
+    },
     llmChecking: false,
-    historyOpen: window.innerWidth >= 1024 ? localStorage.getItem(HISTORY_OPEN_KEY) !== "false" : false,
-    inspectorOpen: window.innerWidth >= 1280,
+
+    kbTab: "files",
+    kbProfile: localStorage.getItem("fts5_profile") || "support",
+    kbNewProfileMode: false,
+    kbNewProfileInput: "",
+    kbDragOver: false,
+    kbSelectedFiles: [],
+    kbOverwrite: false,
+    kbDefaultCategory: "",
+    kbUploading: false,
+    kbUploadError: "",
+    kbImportResults: null,
+    kbSources: [],
+    kbSourcesLoading: false,
+    kbDeleteConfirm: "",
+
+    kbDocs: [],
+    kbDocsTotal: 0,
+    kbDocsCategories: [],
+    kbDocsLoading: false,
+    kbDocsError: "",
+    kbDocsQuery: "",
+    kbDocsCategory: "",
+    kbDocsLimit: 25,
+    kbDocsOffset: 0,
+    kbDocsTimer: null,
+    kbDocEditorOpen: false,
+    kbDocForm: {
+      id: null,
+      title: "",
+      categoriesText: "",
+      tags: "",
+      body: "",
+      source_file: "manual",
+      updated_at: "",
+    },
+    kbDocSaving: false,
+    kbDocSaved: false,
+    kbDocError: "",
+    kbDocDeleteConfirm: false,
+    pendingEditDocId: null,
+
+    skillExists: false,
+    skillPath: "",
+    skillContent: "",
+    skillLoading: false,
+    skillSaving: false,
+    skillSaved: false,
+    skillError: "",
+    skillNotes: "",
+    skillGenerating: false,
+    skillGenStats: "",
+
+    historyOpen:
+      typeof window !== "undefined"
+        ? window.innerWidth >= 1024
+          ? localStorage.getItem(HISTORY_OPEN_KEY) !== "false"
+          : false
+        : true,
     conversations: [],
     confirmClearHistory: false,
-    clearTimer: null,
+    clearHistoryTimer: null,
+
+    inspectorOpen: typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
+    showScrollToBottom: false,
+
+    draft: "",
     isStreaming: false,
     streamingStatusText: "Маршрутизация запроса...",
     abortController: null,
+
     messages: [],
     liveTrace: [],
     inspectedMsgId: null,
     loadedDocIds: [],
     lastMetrics: { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false },
+
     docCache: {},
     activeDoc: null,
-    adminPromise: null,
-  };
+    docLoading: false,
+    docError: "",
+    copiedDoc: false,
 
-  function newId() {
-    return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  }
+    async init() {
+      document.documentElement.setAttribute("data-theme", this.theme);
+      localStorage.setItem("fts5_thread_id", this.threadId);
+      this.loadConversations();
+      this.restoreActiveConversation();
+      await this.loadHealthAndProfiles();
+      // Probe live LLM connectivity without blocking initial UI render.
+      this.checkLlmStatus(false);
+    },
 
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
-  }
-
-  function formatBytes(bytes) {
-    if (!bytes) return "0 B";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1048576).toFixed(1)} MB`;
-  }
-
-  function formatRelativeTime(ts) {
-    if (!ts) return "";
-    const min = Math.floor((Date.now() - ts) / 60000);
-    if (min < 1) return "Только что";
-    if (min < 60) return `${min} мин`;
-    const d = new Date(ts);
-    const now = new Date();
-    if (d.toDateString() === now.toDateString()) {
-      return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-    }
-    const yest = new Date(now);
-    yest.setDate(now.getDate() - 1);
-    return d.toDateString() === yest.toDateString()
-      ? "Вчера"
-      : d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
-  }
-
-  function getCachedDoc(docId) {
-    return state.docCache[`${state.selectedProfile}:${docId}`] || null;
-  }
-
-  function formatInlineAnswer(text) {
-    let safe = escapeHtml(text || "");
-    safe = safe.replace(/`([^`\n]+)`/g, (_m, c) => `<code class="sh-inline-code">${c}</code>`);
-    safe = safe.replace(/\*\*([^*\n]+)\*\*/g, (_m, b) => `<strong>${b}</strong>`);
-    safe = safe.replace(/\[#(\d+)\]/g, (_m, id) => {
-      const cached = getCachedDoc(id);
-      const t = cached ? ` title="${escapeHtml(cached.title)}"` : "";
-      return `<button type="button" class="sh-citation" data-doc-id="${id}"${t}>#${id}</button>`;
-    });
-    return safe;
-  }
-
-  function renderAnswer(text) {
-    const norm = String(text || "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-    if (!norm) return "";
-    const blocks = [];
-    let listType = null;
-    let listItems = [];
-    let para = [];
-
-    const flushPara = () => {
-      if (!para.length) return;
-      blocks.push(`<p>${para.map(formatInlineAnswer).join("<br>")}</p>`);
-      para = [];
-    };
-    const flushList = () => {
-      if (!listType || !listItems.length) return;
-      blocks.push(`<${listType}>${listItems.map((i) => `<li>${formatInlineAnswer(i)}</li>`).join("")}</${listType}>`);
-      listType = null;
-      listItems = [];
-    };
-
-    for (const raw of norm.split("\n")) {
-      const line = raw.trim();
-      if (!line) {
-        flushPara();
-        flushList();
-        continue;
-      }
-      const ul = line.match(/^[-•*]\s+(.+)$/);
-      const ol = line.match(/^\d+[.)]\s+(.+)$/);
-      if (ul) {
-        flushPara();
-        if (listType && listType !== "ul") flushList();
-        listType = "ul";
-        listItems.push(ul[1]);
-      } else if (ol) {
-        flushPara();
-        if (listType && listType !== "ol") flushList();
-        listType = "ol";
-        listItems.push(ol[1]);
-      } else {
-        flushList();
-        para.push(line);
-      }
-    }
-    flushPara();
-    flushList();
-    return blocks.join("");
-  }
-
-  function traceToolName(ev) {
-    if (!ev) return "step";
-    if (ev.event === "search") return ev.data?.use_catalog ? "list_catalog" : "search_fts5";
-    if (ev.event === "read_docs") return "get_documents";
-    if (ev.event === "done") return "verify_answer";
-    if (ev.event === "error") return "error";
-    return ev.node || "langgraph";
-  }
-
-  function renderTraceItems(trace) {
-    return (trace || []).map((ev) => {
-      const tool = escapeHtml(traceToolName(ev));
-      const detail = escapeHtml(ev.detail || "");
-      const ids = Array.isArray(ev.data?.doc_ids) ? ev.data.doc_ids : [];
-      const chips = ids.map((id) => `<button type="button" class="sh-citation" data-doc-id="${id}">#${id}</button>`).join("");
-      return `<div class="trace-step"><span class="trace-tool">${tool}</span><span class="grow">${detail} ${chips}</span></div>`;
-    }).join("");
-  }
-
-  function loadConversations() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-      state.conversations = Array.isArray(parsed)
-        ? parsed.filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages) && c.messages.length > 0)
-            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-            .slice(0, MAX_CONVS)
-        : [];
-    } catch {
-      state.conversations = [];
-    }
-  }
-
-  function saveConversations() {
-    let list = [...state.conversations].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MAX_CONVS);
-    while (list.length > 0) {
+    loadConversations() {
       try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
-        state.conversations = list;
-        return;
-      } catch {
-        if (list.length === 1) return;
-        list = list.slice(0, -1);
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        if (!raw) {
+          this.conversations = [];
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          this.conversations = [];
+          return;
+        }
+        this.conversations = parsed
+          .filter(
+            (c) =>
+              c &&
+              typeof c.id === "string" &&
+              Array.isArray(c.messages) &&
+              c.messages.length > 0
+          )
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, MAX_SAVED_CONVERSATIONS);
+      } catch (err) {
+        console.error("Failed to load conversation history:", err);
+        this.conversations = [];
       }
-    }
-    localStorage.removeItem(HISTORY_KEY);
-    state.conversations = [];
-  }
+    },
 
-  function deriveTitle(msgs) {
-    const first = (msgs || []).find((m) => m && m.role === "user" && m.text?.trim());
-    if (!first) return "Без названия";
-    const clean = first.text.trim().replace(/\s+/g, " ");
-    return clean.length > 56 ? `${clean.slice(0, 56)}…` : clean;
-  }
+    saveConversationsToStorage() {
+      let list = [...this.conversations]
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .slice(0, MAX_SAVED_CONVERSATIONS);
 
-  function persistCurrentThread() {
-    if (!state.messages.length) return;
-    const snap = state.messages.map((m) => ({ ...m, copied: false }));
-    const entry = {
-      id: state.threadId,
-      title: deriveTitle(snap),
-      profile: state.selectedProfile,
-      updatedAt: Date.now(),
-      messages: snap,
-      loadedDocIds: [...state.loadedDocIds],
-      lastMetrics: { ...state.lastMetrics },
-    };
-    state.conversations = [entry, ...state.conversations.filter((c) => c.id !== state.threadId)];
-    saveConversations();
-    renderHistory();
-  }
-
-  function applySnapshot(conv) {
-    state.threadId = conv.id;
-    localStorage.setItem("fts5_thread_id", state.threadId);
-    if (conv.profile) {
-      state.selectedProfile = conv.profile;
-      localStorage.setItem("fts5_profile", state.selectedProfile);
-    }
-    state.messages = (conv.messages || []).map((m) => ({ ...m, copied: false }));
-    state.loadedDocIds = Array.isArray(conv.loadedDocIds) ? [...conv.loadedDocIds] : [];
-    state.lastMetrics = conv.lastMetrics ? { ...conv.lastMetrics } : { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
-    const lastA = [...state.messages].reverse().find((m) => m.role === "assistant" && m.trace?.length);
-    state.liveTrace = lastA ? [...lastA.trace] : [];
-    state.inspectedMsgId = lastA ? lastA.id : null;
-    const cits = state.messages.flatMap((m) => (Array.isArray(m.citations) ? m.citations : []));
-    if (cits.length) prefetchCitations([...new Set(cits)]);
-    renderAll();
-    scrollToBottom(false);
-  }
-
-  function resetThreadView() {
-    stopStreaming();
-    state.threadId = newId();
-    localStorage.setItem("fts5_thread_id", state.threadId);
-    state.messages = [];
-    state.liveTrace = [];
-    state.inspectedMsgId = null;
-    state.loadedDocIds = [];
-    state.lastMetrics = { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
-    renderAll();
-  }
-
-  function updateDrawers() {
-    const hs = $("historySidebar");
-    const is = $("inspectorSidebar");
-    const bd = $("drawerBackdrop");
-    hs.classList.toggle("is-closed", !state.historyOpen);
-    is.classList.toggle("is-closed", !state.inspectorOpen);
-    const overlay = (window.innerWidth < 1024 && state.historyOpen) || (window.innerWidth < 1280 && state.inspectorOpen);
-    bd.hidden = !overlay;
-  }
-
-  function renderHeaderAndComposer() {
-    const st = state.llmStatus;
-    const dot = $("llmDot");
-    dot.className = `dot ${st.status === "active" ? "dot-ok" : st.status === "checking" || st.status === "unconfigured" ? "dot-warn" : "dot-err"}`;
-    let label = "Недоступна";
-    if (state.llmChecking && st.status === "checking") label = "Проверка...";
-    else if (st.status === "active") label = st.latencyMs !== null ? `Активна · ${Math.round(st.latencyMs)} ms` : "Активна";
-    else if (st.status === "unconfigured") label = "Нет ключа";
-    else if (st.status === "auth_error") label = "Ошибка ключа";
-    $("llmLabel").textContent = label;
-    $("btnLlmStatus").title = `${st.model || "LLM"} (${st.provider || "API"}): ${st.detail || ""}`;
-
-    $("loadedDocsBadge").textContent = String(state.loadedDocIds.length);
-    $("contextPill").textContent = `В контексте: ${state.loadedDocIds.length} док.`;
-    $("btnAuth").hidden = !state.authRequired;
-    $("btnTheme").textContent = state.theme === "dark" ? "☀️" : "🌙";
-
-    const showKb = state.webUploadEnabled;
-    $("btnOpenKb").hidden = !showKb;
-    $("btnQuickKb").hidden = !showKb;
-    $("kbStatusDot").className = `dot ${!state.adminAuthRequired || state.adminUnlocked ? "dot-ok" : "dot-warn"}`;
-
-    const sel = $("profileSelect");
-    const profs = state.profiles.length ? state.profiles : [{ id: state.selectedProfile, title: state.selectedProfile, doc_count: 0 }];
-    sel.innerHTML = profs.map((p) => {
-      const n = p.doc_count ? ` (${p.doc_count})` : "";
-      return `<option value="${escapeHtml(p.id)}">${escapeHtml((p.title || p.id) + n)}</option>`;
-    }).join("");
-    sel.value = state.selectedProfile;
-
-    const userTurns = state.messages.filter((m) => m.role === "user").length;
-    const topicBar = $("topicBar");
-    topicBar.hidden = state.messages.length === 0;
-    topicBar.classList.toggle("is-long", userTurns >= 3);
-    $("topicSummary").textContent = userTurns >= 3
-      ? `В треде ${userTurns} вопросов · Если сменили тему, начните новый диалог`
-      : `Текущая тема · ${userTurns} вопр. · В кэше ${state.loadedDocIds.length} док.`;
-
-    $("btnSend").hidden = state.isStreaming;
-    $("btnStopComposer").hidden = !state.isStreaming;
-    $("btnSend").disabled = state.isStreaming || !$("promptInput").value.trim();
-  }
-
-  function renderHistory() {
-    const list = $("historyList");
-    $("btnClearHistory").hidden = state.conversations.length === 0;
-    $("btnClearHistory").textContent = state.confirmClearHistory ? "Подтвердить очистку" : "Очистить историю";
-
-    if (!state.conversations.length) {
-      list.innerHTML = `<div class="sh-text-muted" style="padding:1rem 0.5rem;font-size:0.76rem;text-align:center;">История пуста.<br>Диалоги сохраняются локально в браузере.</div>`;
-      return;
-    }
-
-    list.innerHTML = state.conversations.map((c) => {
-      const active = c.id === state.threadId ? " is-active" : "";
-      return `<div class="hist-item${active}" data-conv-id="${escapeHtml(c.id)}">
-        <div class="grow" style="min-width:0;">
-          <div class="hist-title truncate">${escapeHtml(c.title || "Диалог")}</div>
-          <div class="hist-meta">${escapeHtml(c.profile || "")} · ${escapeHtml(formatRelativeTime(c.updatedAt))}</div>
-        </div>
-        <button type="button" class="sh-btn sh-btn-ghost sh-btn-icon hist-del" data-del-conv="${escapeHtml(c.id)}" title="Удалить диалог" aria-label="Удалить">✕</button>
-      </div>`;
-    }).join("");
-  }
-
-  function statusBadgeHtml(msg) {
-    if (msg.status === "ANSWER") return `<span class="sh-badge sh-badge-success">Ответ подтверждён</span>`;
-    if (msg.status === "NOT_FOUND") return `<span class="sh-badge sh-badge-warning">Не найдено в БЗ</span>`;
-    if (msg.status === "ABORTED") return `<span class="sh-badge">Остановлено</span>`;
-    return "";
-  }
-
-  function renderMessages() {
-    $("emptyState").hidden = state.messages.length > 0 || state.isStreaming;
-    const list = $("messageList");
-
-    list.innerHTML = state.messages.map((msg) => {
-      if (msg.role === "user") {
-        return `<div class="msg-user-wrap fade-slide-in"><div class="msg-user">${escapeHtml(msg.text)}</div></div>`;
-      }
-      if (msg.role === "error") {
-        return `<div class="sh-card msg-error fade-slide-in"><div><strong>Ошибка:</strong> ${escapeHtml(msg.text)}</div>${msg.userQuery ? `<div style="margin-top:0.45rem;"><button type="button" class="sh-btn sh-btn-secondary sh-btn-sm" data-action="retry-msg" data-msg-id="${escapeHtml(msg.id)}">Повторить</button></div>` : ""}</div>`;
-      }
-
-      const traceSummary = msg.fromCache
-        ? `Ответ из кэша диалога${msg.latencyMs ? ` · ${Math.round(msg.latencyMs)} ms` : ""}`
-        : `Поиск (${msg.stepCount || 0}/3 шага)${msg.latencyMs ? ` · ${Math.round(msg.latencyMs)} ms` : ""}`;
-      const traceToggle = (msg.trace?.length || msg.fromCache)
-        ? `<button type="button" class="trace-toggle" data-action="toggle-trace" data-msg-id="${escapeHtml(msg.id)}">${msg.traceOpen ? "▾" : "▸"} ${escapeHtml(traceSummary)}</button>`
-        : "";
-      const traceBody = msg.traceOpen && msg.trace?.length
-        ? `<div class="sh-muted trace-list">${renderTraceItems(msg.trace)}</div>`
-        : "";
-
-      const conflict = msg.conflictNote
-        ? `<div class="conflict-box"><strong>Противоречие в документах:</strong> ${escapeHtml(msg.conflictNote)}</div>`
-        : "";
-
-      const notFound = msg.status === "NOT_FOUND" && msg.triedQueries?.length
-        ? `<div class="notfound-box"><div class="sh-text-muted" style="margin-bottom:0.3rem;">Проверенные запросы:</div><div class="row wrap">${msg.triedQueries.map((q) => `<span class="tried-chip">${escapeHtml(q)}</span>`).join("")}</div></div>`
-        : "";
-
-      const cits = Array.isArray(msg.citations) ? msg.citations : [];
-      const sourcesHtml = cits.length ? `<div>
-        <button type="button" class="trace-toggle" data-action="toggle-sources" data-msg-id="${escapeHtml(msg.id)}">${msg.sourcesOpen !== false ? "▾" : "▸"} Источники (${cits.length})</button>
-        ${msg.sourcesOpen !== false ? `<div class="sources-row">${cits.map((id) => {
-          const d = getCachedDoc(id);
-          const lbl = d?.title ? `#${id} ${d.title}` : `Документ #${id}`;
-          return `<button type="button" class="source-chip" data-doc-id="${id}"><span class="font-mono" style="font-weight:600;">#${id}</span><span class="truncate">${escapeHtml(lbl.replace(`#${id} `, ""))}</span></button>`;
-        }).join("")}</div>` : ""}
-      </div>` : "";
-
-      return `<article class="sh-card msg-assistant fade-slide-in">
-        <div class="msg-head">${statusBadgeHtml(msg)}${traceToggle}</div>
-        ${traceBody}
-        ${conflict}
-        <div class="sh-answer-body">${renderAnswer(msg.text)}</div>
-        ${notFound}
-        ${sourcesHtml}
-        <div class="msg-actions">
-          <button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-action="copy-msg" data-msg-id="${escapeHtml(msg.id)}">${msg.copied ? "✓ Скопировано" : "Копировать"}</button>
-          ${msg.userQuery ? `<button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-action="retry-msg" data-msg-id="${escapeHtml(msg.id)}">Повторить</button>` : ""}
-          <button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-action="inspect-msg" data-msg-id="${escapeHtml(msg.id)}">Trace</button>
-        </div>
-      </article>`;
-    }).join("");
-
-    const live = $("liveStreamCard");
-    live.hidden = !state.isStreaming;
-    if (state.isStreaming) {
-      $("liveStatusText").textContent = state.streamingStatusText;
-      const lt = $("liveTraceList");
-      lt.hidden = !state.liveTrace.length;
-      lt.innerHTML = renderTraceItems(state.liveTrace);
-    }
-  }
-
-  function renderInspector() {
-    let metrics = state.lastMetrics;
-    let trace = state.liveTrace;
-    if (!state.isStreaming && state.inspectedMsgId) {
-      const found = state.messages.find((m) => m.id === state.inspectedMsgId);
-      if (found) {
-        metrics = { stepCount: found.stepCount || 0, latencyMs: found.latencyMs || 0, tokens: found.tokens || 0, fromCache: Boolean(found.fromCache) };
-        if (Array.isArray(found.trace)) trace = found.trace;
-      }
-    }
-
-    $("inspectorMetrics").innerHTML = [
-      ["Шаги поиска", metrics.fromCache ? "Кэш" : `${metrics.stepCount || 0} / 3`],
-      ["Задержка", metrics.latencyMs ? `${Math.round(metrics.latencyMs)} ms` : "—"],
-      ["Токены", metrics.tokens ? String(metrics.tokens) : "—"],
-      ["Документы", String(state.loadedDocIds.length)],
-    ].map(([k, v]) => `<div class="sh-card metric-card"><div class="metric-k">${k}</div><div class="metric-v tabular-nums">${escapeHtml(v)}</div></div>`).join("");
-
-    const st = state.llmStatus;
-    const dotCls = st.status === "active" ? "dot-ok" : st.status === "checking" || st.status === "unconfigured" ? "dot-warn" : "dot-err";
-    $("inspectorLlmCard").innerHTML = `<div class="row-between">
-      <div class="row truncate"><span class="dot ${dotCls}"></span><strong class="truncate">${escapeHtml(st.model || "LLM")}</strong></div>
-      <button type="button" id="btnRefreshLlm" class="sh-btn sh-btn-ghost sh-btn-sm">${state.llmChecking ? "..." : "Обновить"}</button>
-    </div>
-    <div class="sh-text-muted" style="margin-top:0.25rem;">${escapeHtml(st.provider || "API")} · ${escapeHtml(st.detail || "")}</div>`;
-    $("btnRefreshLlm").addEventListener("click", () => checkLlmStatus(true));
-
-    $("inspectorTraceList").innerHTML = trace.length
-      ? renderTraceItems(trace)
-      : `<div class="sh-text-muted" style="font-size:0.74rem;">Отправьте запрос, чтобы увидеть трассировку FTS5 + LangGraph.</div>`;
-
-    $("inspectorDocsList").innerHTML = state.loadedDocIds.length
-      ? state.loadedDocIds.map((id) => {
-          const d = getCachedDoc(id);
-          return `<button type="button" class="doc-rail-item" data-doc-id="${id}"><div class="row-between"><span class="font-mono" style="font-weight:600;">#${id}</span><span class="sh-text-muted truncate">${escapeHtml(d?.category || "")}</span></div>${d?.title ? `<div class="truncate" style="margin-top:0.15rem;">${escapeHtml(d.title)}</div>` : ""}</button>`;
-        }).join("")
-      : `<div class="sh-text-muted" style="font-size:0.74rem;">Открытых документов в треде пока нет.</div>`;
-
-    $("inspectorFooter").innerHTML = `<div class="truncate">Thread: <span class="font-mono">${escapeHtml(state.threadId)}</span></div><div>Профиль: <strong>${escapeHtml(state.selectedProfile)}</strong></div>`;
-  }
-
-  function renderAll() {
-    updateDrawers();
-    renderHeaderAndComposer();
-    renderHistory();
-    renderMessages();
-    renderInspector();
-  }
-
-  function scrollToBottom(smooth = true) {
-    requestAnimationFrame(() => {
-      const feed = $("messageFeed");
-      if (!feed) return;
-      feed.scrollTo({ top: feed.scrollHeight, behavior: smooth ? "smooth" : "auto" });
-      $("btnScrollBottom").hidden = true;
-    });
-  }
-
-  async function loadHealthAndProfiles() {
-    try {
-      const [hRes, pRes] = await Promise.all([fetch("/health"), fetch("/api/profiles")]);
-      if (hRes.ok) {
-        const h = await hRes.json();
-        state.authRequired = Boolean(h.auth_required);
-        state.adminAuthRequired = Boolean(h.admin_auth_required);
-        state.webUploadEnabled = h.web_upload_enabled !== false;
-        state.maxUploadMb = h.max_upload_mb || 25;
-        if (h.llm_model) state.llmStatus.model = h.llm_model;
-        if (h.llm_provider) state.llmStatus.provider = h.llm_provider;
-        if (!state.adminAuthRequired) state.adminUnlocked = true;
-        else if (state.adminCode) await verifyStoredAdminCode();
-        if (!localStorage.getItem("fts5_profile") && h.default_profile) state.selectedProfile = h.default_profile;
-      }
-      if (pRes.ok) {
-        state.profiles = await pRes.json();
-        if (state.profiles.length && !state.profiles.some((p) => p.id === state.selectedProfile)) {
-          state.selectedProfile = state.profiles[0].id;
+      while (list.length > 0) {
+        try {
+          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list));
+          this.conversations = list;
+          return;
+        } catch (err) {
+          // Trim oldest threads if localStorage quota is tight.
+          if (list.length === 1) {
+            console.error("Failed to persist conversation:", err);
+            return;
+          }
+          list = list.slice(0, -1);
         }
       }
-    } catch (err) {
-      console.error("Failed to load health/profiles:", err);
-    }
-    renderAll();
-  }
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+      this.conversations = [];
+    },
 
-  function adminHeaders(extra = {}) {
-    const h = { ...extra };
-    if (state.adminCode) h["X-Admin-Code"] = state.adminCode;
-    return h;
-  }
+    deriveThreadTitle(messages) {
+      const firstUser = (messages || []).find(
+        (m) => m && m.role === "user" && typeof m.text === "string" && m.text.trim()
+      );
+      if (!firstUser) return "Без названия";
+      const clean = firstUser.text.trim().replace(/\s+/g, " ");
+      return clean.length > 56 ? `${clean.slice(0, 56)}…` : clean;
+    },
 
-  async function verifyStoredAdminCode() {
-    try {
-      const res = await fetch("/api/admin/verify", { method: "POST", headers: adminHeaders() });
-      state.adminUnlocked = res.ok;
-      if (!res.ok) {
-        state.adminCode = "";
-        sessionStorage.removeItem("fts5_admin_code");
+    persistCurrentThread() {
+      if (!this.messages || this.messages.length === 0) return;
+
+      const snapshotMessages = this.messages.map((m) => ({
+        ...m,
+        copied: false,
+      }));
+      const entry = {
+        id: this.threadId,
+        title: this.deriveThreadTitle(snapshotMessages),
+        profile: this.selectedProfile,
+        updatedAt: Date.now(),
+        messages: snapshotMessages,
+        loadedDocIds: [...this.loadedDocIds],
+        lastMetrics: { ...this.lastMetrics },
+      };
+
+      const remaining = this.conversations.filter((c) => c.id !== this.threadId);
+      this.conversations = [entry, ...remaining];
+      this.saveConversationsToStorage();
+    },
+
+    restoreActiveConversation() {
+      const existing = this.conversations.find((c) => c.id === this.threadId);
+      if (!existing) return;
+      this.applyConversationSnapshot(existing);
+    },
+
+    applyConversationSnapshot(conv) {
+      this.threadId = conv.id;
+      localStorage.setItem("fts5_thread_id", this.threadId);
+
+      if (conv.profile) {
+        this.selectedProfile = conv.profile;
+        localStorage.setItem("fts5_profile", this.selectedProfile);
       }
-    } catch {
-      state.adminUnlocked = false;
-    }
-  }
 
-  async function checkLlmStatus(forceRefresh = false) {
-    if (state.llmChecking) return;
-    state.llmChecking = true;
-    renderHeaderAndComposer();
-    try {
-      const res = await fetch(forceRefresh ? "/api/llm/status?refresh=true" : "/api/llm/status");
-      if (res.ok) {
-        const d = await res.json();
-        state.llmStatus = {
-          status: d.status || "unreachable",
-          model: d.model || state.llmStatus.model || "",
-          provider: d.provider || state.llmStatus.provider || "",
-          latencyMs: typeof d.latency_ms === "number" ? d.latency_ms : null,
-          detail: d.detail || "",
-        };
+      this.messages = (conv.messages || []).map((m) => ({
+        ...m,
+        copied: false,
+      }));
+      this.loadedDocIds = Array.isArray(conv.loadedDocIds) ? [...conv.loadedDocIds] : [];
+      this.lastMetrics = conv.lastMetrics
+        ? { ...conv.lastMetrics }
+        : { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
+
+      const lastAssistant = [...this.messages]
+        .reverse()
+        .find((m) => m.role === "assistant" && Array.isArray(m.trace) && m.trace.length);
+      this.liveTrace = lastAssistant ? [...lastAssistant.trace] : [];
+      this.inspectedMsgId = lastAssistant ? lastAssistant.id : null;
+      this.showScrollToBottom = false;
+      this.scrollToBottom(false);
+
+      const allCitations = this.messages.flatMap((m) =>
+        Array.isArray(m.citations) ? m.citations : []
+      );
+      if (allCitations.length > 0) {
+        this.prefetchCitations([...new Set(allCitations)]);
       }
-    } catch {
-      state.llmStatus = { ...state.llmStatus, status: "unreachable", detail: "Не удалось проверить статус LLM." };
-    } finally {
-      state.llmChecking = false;
-      renderHeaderAndComposer();
-      renderInspector();
-    }
-  }
+    },
 
-  async function prefetchCitations(docIds) {
-    await Promise.all((docIds || []).slice(0, 5).map(async (did) => {
-      const key = `${state.selectedProfile}:${did}`;
-      if (state.docCache[key]) return;
+    toggleHistory() {
+      this.historyOpen = !this.historyOpen;
+      if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+        localStorage.setItem(HISTORY_OPEN_KEY, String(this.historyOpen));
+      }
+    },
+
+    selectConversation(convId) {
+      if (!convId || convId === this.threadId) {
+        if (typeof window !== "undefined" && window.innerWidth < 1024) {
+          this.historyOpen = false;
+        }
+        return;
+      }
+      this.stopStreaming();
+      this.persistCurrentThread();
+
+      const target = this.conversations.find((c) => c.id === convId);
+      if (target) {
+        this.applyConversationSnapshot(target);
+      }
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        this.historyOpen = false;
+      }
+    },
+
+    deleteConversation(convId) {
+      this.conversations = this.conversations.filter((c) => c.id !== convId);
+      if (this.conversations.length === 0) {
+        localStorage.removeItem(HISTORY_STORAGE_KEY);
+      } else {
+        this.saveConversationsToStorage();
+      }
+
+      if (convId === this.threadId) {
+        this.resetThreadView();
+      }
+    },
+
+    requestClearHistory() {
+      if (!this.confirmClearHistory) {
+        this.confirmClearHistory = true;
+        if (this.clearHistoryTimer) clearTimeout(this.clearHistoryTimer);
+        this.clearHistoryTimer = setTimeout(() => {
+          this.confirmClearHistory = false;
+        }, 3500);
+        return;
+      }
+
+      if (this.clearHistoryTimer) clearTimeout(this.clearHistoryTimer);
+      this.confirmClearHistory = false;
+      this.conversations = [];
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+      this.resetThreadView();
+    },
+
+    formatRelativeTime(ts) {
+      if (!ts) return "";
+      const diffMs = Date.now() - ts;
+      const diffMin = Math.floor(diffMs / 60000);
+      if (diffMin < 1) return "Только что";
+      if (diffMin < 60) return `${diffMin} мин`;
+
+      const date = new Date(ts);
+      const now = new Date();
+      const sameDay = date.toDateString() === now.toDateString();
+      if (sameDay) {
+        return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      }
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      if (date.toDateString() === yesterday.toDateString()) {
+        return "Вчера";
+      }
+      return date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    },
+
+    resetThreadView() {
+      this.stopStreaming();
+      this.threadId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`;
+      localStorage.setItem("fts5_thread_id", this.threadId);
+      this.messages = [];
+      this.liveTrace = [];
+      this.inspectedMsgId = null;
+      this.loadedDocIds = [];
+      this.lastMetrics = { stepCount: 0, latencyMs: 0, tokens: 0, fromCache: false };
+      this.showScrollToBottom = false;
+    },
+
+    toggleTheme() {
+      this.theme = this.theme === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", this.theme);
+      localStorage.setItem("fts5_theme", this.theme);
+    },
+
+    async loadHealthAndProfiles() {
       try {
-        const res = await fetch(`/api/documents/${encodeURIComponent(state.selectedProfile)}/${did}`);
-        if (res.ok) state.docCache[key] = await res.json();
-      } catch {
-        // Prefetch is best-effort for richer source labels.
+        const [healthRes, profRes] = await Promise.all([
+          fetch("/health"),
+          fetch("/api/profiles"),
+        ]);
+        if (healthRes.ok) {
+          const health = await healthRes.json();
+          this.authRequired = Boolean(health.auth_required);
+          this.adminAuthRequired = Boolean(health.admin_auth_required);
+          this.webUploadEnabled = health.web_upload_enabled !== false;
+          this.maxUploadMb = health.max_upload_mb || 25;
+          if (health.llm_model) {
+            this.llmStatus.model = health.llm_model;
+          }
+          if (health.llm_provider) {
+            this.llmStatus.provider = health.llm_provider;
+          }
+          if (!this.adminAuthRequired) {
+            this.adminUnlocked = true;
+          } else if (this.adminCode) {
+            await this.verifyStoredAdminCode();
+          }
+          if (!localStorage.getItem("fts5_profile") && health.default_profile) {
+            this.selectedProfile = health.default_profile;
+          }
+        }
+        if (profRes.ok) {
+          this.profiles = await profRes.json();
+          if (
+            this.profiles.length > 0 &&
+            !this.profiles.some((p) => p.id === this.selectedProfile)
+          ) {
+            this.selectedProfile = this.profiles[0].id;
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load profiles:", err);
       }
-    }));
-    renderMessages();
-    renderInspector();
-  }
+    },
 
-  async function openDocument(docId) {
-    const dlg = $("docModal");
-    const key = `${state.selectedProfile}:${docId}`;
-    state.activeDoc = state.docCache[key] || null;
-    renderDocModal(state.activeDoc ? "" : "loading");
-    if (!dlg.open) dlg.showModal();
-    if (state.activeDoc) return;
-    try {
-      const res = await fetch(`/api/documents/${encodeURIComponent(state.selectedProfile)}/${docId}`);
-      if (!res.ok) throw new Error(`Документ #${docId} не найден (HTTP ${res.status})`);
-      state.activeDoc = await res.json();
-      state.docCache[key] = state.activeDoc;
-      renderDocModal("");
-    } catch (err) {
-      renderDocModal(err instanceof Error ? err.message : String(err));
-    }
-  }
+    currentProfileMeta() {
+      return this.profiles.find((p) => p.id === this.selectedProfile) || null;
+    },
 
-  function renderDocModal(status) {
-    const d = state.activeDoc;
-    $("docModalId").textContent = d ? `#${d.id}` : "Загрузка";
-    const cats = d?.categories?.length ? d.categories : d?.category ? [d.category] : [];
-    $("docModalCats").innerHTML = cats.map((c) => `<span class="sh-badge">${escapeHtml(c)}</span>`).join("");
-    $("docModalTitle").textContent = d ? d.title : status === "loading" ? "Загрузка документа..." : "Ошибка";
-    $("docModalUpdated").textContent = d?.updated_at ? `Обновлён: ${d.updated_at}` : "";
-    $("btnEditDoc").hidden = !(d && state.webUploadEnabled);
-    $("btnCopyDoc").disabled = !d;
-    $("btnCopyDoc").textContent = "Копировать текст";
+    onProfileChange() {
+      const nextProfile = this.selectedProfile;
+      if (this.messages.length > 0) {
+        const previousProfile = localStorage.getItem("fts5_profile") || nextProfile;
+        this.selectedProfile = previousProfile;
+        this.persistCurrentThread();
+        this.selectedProfile = nextProfile;
+      }
+      localStorage.setItem("fts5_profile", this.selectedProfile);
+      this.resetThreadView();
+    },
 
-    if (status === "loading") {
-      $("docModalBody").innerHTML = `<div class="sh-text-muted">Читаем полный текст документа...</div>`;
-    } else if (status) {
-      $("docModalBody").innerHTML = `<div class="alert-err">${escapeHtml(status)}</div>`;
-    } else if (d) {
-      const tags = d.tags ? `<div class="sh-text-muted" style="margin-top:0.75rem;font-size:0.74rem;">Теги: ${escapeHtml(d.tags)}</div>` : "";
-      $("docModalBody").innerHTML = `<pre class="doc-pre">${escapeHtml(d.body)}</pre>${tags}`;
-    }
-  }
+    newQuestion() {
+      this.stopStreaming();
+      this.persistCurrentThread();
+      this.resetThreadView();
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        this.historyOpen = false;
+      }
+    },
 
-  function stopStreaming() {
-    if (state.abortController) {
-      state.abortController.abort();
-      state.abortController = null;
-    }
-  }
+    useStarter(text) {
+      if (this.isStreaming) return;
+      this.draft = text;
+      this.sendMessage();
+    },
 
-  async function sendMessage() {
-    const input = $("promptInput");
-    const text = input.value.trim();
-    if (!text || state.isStreaming) return;
+    autoGrow(el) {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    },
 
-    const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    state.messages.push({ id: `${msgId}-u`, role: "user", text });
-    persistCurrentThread();
-    input.value = "";
-    input.style.height = "auto";
+    escapeHtml(str) {
+      return String(str)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    },
 
-    state.isStreaming = true;
-    state.streamingStatusText = "Загрузка профиля и маршрутизация...";
-    state.liveTrace = [];
-    state.inspectedMsgId = null;
-    state.abortController = new AbortController();
-    renderAll();
-    scrollToBottom();
+    formatInlineAnswer(text) {
+      let safe = this.escapeHtml(text || "");
 
-    let finalized = false;
-    try {
-      const headers = { "Content-Type": "application/json" };
-      if (state.accessCode) headers["X-Access-Code"] = state.accessCode;
-      const res = await fetch("/api/chat/stream", {
-        method: "POST",
-        headers,
-        signal: state.abortController.signal,
-        body: JSON.stringify({ message: text, thread_id: state.threadId, profile: state.selectedProfile }),
+      // Inline code spans: `code`
+      safe = safe.replace(/`([^`\n]+)`/g, (_m, code) => {
+        return `<code class="sh-inline-code">${code}</code>`;
       });
 
-      if (res.status === 401) {
-        $("accessCodeInput").value = state.accessCode;
-        $("authModal").showModal();
-        throw new Error("Требуется действительный код доступа (X-Access-Code).");
+      // Bold text: **text**
+      safe = safe.replace(/\*\*([^*\n]+)\*\*/g, (_m, bold) => {
+        return `<strong class="font-semibold">${bold}</strong>`;
+      });
+
+      // Inline Citation pills: [#123]
+      safe = safe.replace(/\[#(\d+)\]/g, (_m, id) => {
+        const cached = this.getCachedDoc(id);
+        const titleAttr = cached ? ` title="${this.escapeHtml(cached.title)}"` : "";
+        return `<button type="button" class="sh-citation" data-doc-id="${id}"${titleAttr}>#${id}</button>`;
+      });
+
+      return safe;
+    },
+
+    renderAnswer(text) {
+      const normalized = String(text || "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (!normalized) return "";
+
+      const lines = normalized.split("\n");
+      const blocks = [];
+      let listType = null;
+      let listItems = [];
+      let paragraphLines = [];
+
+      const flushParagraph = () => {
+        if (!paragraphLines.length) return;
+        const joined = paragraphLines.map((l) => this.formatInlineAnswer(l)).join("<br>");
+        blocks.push(`<p>${joined}</p>`);
+        paragraphLines = [];
+      };
+
+      const flushList = () => {
+        if (!listType || !listItems.length) return;
+        const itemsHtml = listItems
+          .map((item) => `<li>${this.formatInlineAnswer(item)}</li>`)
+          .join("");
+        blocks.push(`<${listType}>${itemsHtml}</${listType}>`);
+        listType = null;
+        listItems = [];
+      };
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          flushParagraph();
+          flushList();
+          continue;
+        }
+        const ulMatch = line.match(/^[-•*]\s+(.+)$/);
+        const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+        if (ulMatch) {
+          flushParagraph();
+          if (listType && listType !== "ul") flushList();
+          listType = "ul";
+          listItems.push(ulMatch[1]);
+        } else if (olMatch) {
+          flushParagraph();
+          if (listType && listType !== "ol") flushList();
+          listType = "ol";
+          listItems.push(olMatch[1]);
+        } else {
+          flushList();
+          paragraphLines.push(line);
+        }
       }
-      if (!res.ok || !res.body) throw new Error((await res.text()) || `HTTP ${res.status}`);
+      flushParagraph();
+      flushList();
+      return blocks.join("");
+    },
 
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
+    userTurnCount() {
+      return this.messages.filter((m) => m.role === "user").length;
+    },
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const parts = buf.split("\n\n");
-        buf = parts.pop() || "";
+    handleMessageClick(event) {
+      const pill = event.target.closest("[data-doc-id]");
+      if (pill) {
+        const docId = Number(pill.getAttribute("data-doc-id"));
+        if (Number.isFinite(docId)) {
+          this.openDocument(docId);
+        }
+      }
+    },
 
-        for (const raw of parts) {
-          if (!raw.trim()) continue;
-          let evName = "message";
-          const dataLines = [];
-          for (const line of raw.split("\n")) {
-            if (line.startsWith("event:")) evName = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    onFeedScroll(event) {
+      const el = event.target;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      this.showScrollToBottom = distanceFromBottom > 120;
+    },
+
+    scrollToBottom(smooth = true) {
+      this.$nextTick(() => {
+        const feed = document.getElementById("messageFeed");
+        if (!feed) return;
+        feed.scrollTo({
+          top: feed.scrollHeight,
+          behavior: smooth ? "smooth" : "auto",
+        });
+        this.showScrollToBottom = false;
+      });
+    },
+
+    traceToolName(ev) {
+      if (!ev) return "step";
+      if (ev.event === "search") {
+        if (ev.data && ev.data.use_catalog) return "list_catalog";
+        return "search_fts5";
+      }
+      if (ev.event === "read_docs") return "get_documents";
+      if (ev.event === "done") return "verify_answer";
+      if (ev.event === "error") return "error";
+      return ev.node || "langgraph";
+    },
+
+    chainSummaryText(msg) {
+      if (msg.fromCache) {
+        return `Ответ из кэша диалога${msg.latencyMs ? ` · ${Math.round(msg.latencyMs)} ms` : ""}`;
+      }
+      const steps = msg.stepCount || 0;
+      const ms = msg.latencyMs ? ` · ${Math.round(msg.latencyMs)} ms` : "";
+      return `Поиск (${steps}/3 шага)${ms}`;
+    },
+
+    inspectedTrace() {
+      if (this.isStreaming) return this.liveTrace;
+      if (this.inspectedMsgId) {
+        const found = this.messages.find((m) => m.id === this.inspectedMsgId);
+        if (found && Array.isArray(found.trace)) return found.trace;
+      }
+      return this.liveTrace;
+    },
+
+    inspectedMetrics() {
+      if (!this.isStreaming && this.inspectedMsgId) {
+        const found = this.messages.find((m) => m.id === this.inspectedMsgId);
+        if (found) {
+          return {
+            stepCount: found.stepCount || 0,
+            latencyMs: found.latencyMs || 0,
+            tokens: found.tokens || 0,
+            fromCache: Boolean(found.fromCache),
+          };
+        }
+      }
+      return this.lastMetrics;
+    },
+
+    inspectMessage(msg) {
+      if (!msg || !msg.id) return;
+      this.inspectedMsgId = msg.id;
+      this.inspectorOpen = true;
+    },
+
+    async copyMessage(msg) {
+      if (!msg || !msg.text) return;
+      try {
+        await navigator.clipboard.writeText(msg.text);
+        msg.copied = true;
+        setTimeout(() => {
+          msg.copied = false;
+        }, 1600);
+      } catch (err) {
+        console.error("Clipboard copy failed:", err);
+      }
+    },
+
+    retryMessage(msg) {
+      if (this.isStreaming || !msg || !msg.userQuery) return;
+      this.draft = msg.userQuery;
+      this.sendMessage();
+    },
+
+    stopStreaming() {
+      if (this.abortController) {
+        this.abortController.abort();
+        this.abortController = null;
+      }
+    },
+
+    async sendMessage() {
+      const text = this.draft.trim();
+      if (!text || this.isStreaming) return;
+
+      const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      this.messages.push({ id: `${msgId}-u`, role: "user", text });
+      this.persistCurrentThread();
+      this.draft = "";
+      const inputEl = document.getElementById("promptInput");
+      if (inputEl) inputEl.style.height = "auto";
+
+      this.isStreaming = true;
+      this.streamingStatusText = "Загрузка профиля и маршрутизация...";
+      this.liveTrace = [];
+      this.inspectedMsgId = null;
+      this.abortController = new AbortController();
+      this.scrollToBottom();
+
+      let finalized = false;
+
+      try {
+        const headers = { "Content-Type": "application/json" };
+        if (this.accessCode) headers["X-Access-Code"] = this.accessCode;
+
+        const response = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers,
+          signal: this.abortController.signal,
+          body: JSON.stringify({
+            message: text,
+            thread_id: this.threadId,
+            profile: this.selectedProfile,
+          }),
+        });
+
+        if (response.status === 401) {
+          this.openAuthModal();
+          throw new Error("Требуется действительный код доступа (X-Access-Code).");
+        }
+        if (!response.ok || !response.body) {
+          const errText = await response.text();
+          throw new Error(errText || `HTTP ${response.status}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const chunks = buffer.split("\n\n");
+          buffer = chunks.pop() || "";
+
+          for (const rawEvent of chunks) {
+            if (!rawEvent.trim()) continue;
+            let eventName = "message";
+            const dataLines = [];
+            for (const line of rawEvent.split("\n")) {
+              if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (!dataLines.length) continue;
+            const payload = JSON.parse(dataLines.join("\n"));
+
+            if (eventName === "done") {
+              this.applyFinalResponse(payload, text, msgId);
+              finalized = true;
+            } else if (eventName === "error") {
+              throw new Error(payload.detail || "Ошибка выполнения графа.");
+            } else {
+              this.liveTrace.push(payload);
+              this.streamingStatusText = payload.detail || "Выполняю шаг поиска...";
+              this.scrollToBottom();
+            }
           }
-          if (!dataLines.length) continue;
-          const payload = JSON.parse(dataLines.join("\n"));
-
-          if (evName === "done") {
-            const trace = payload.trace?.length ? payload.trace : [...state.liveTrace];
-            state.liveTrace = trace;
-            state.loadedDocIds = payload.loaded_doc_ids || [];
-            const totalTokens = payload.usage?.total_tokens || 0;
-            state.lastMetrics = {
-              stepCount: payload.step_count || 0,
-              latencyMs: payload.latency_ms || 0,
-              tokens: totalTokens,
-              fromCache: Boolean(payload.from_cache),
-            };
-            const aId = `${msgId}-a`;
-            state.inspectedMsgId = aId;
-            state.messages.push({
-              id: aId,
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          if (!finalized) {
+            this.messages.push({
+              id: `${msgId}-aborted`,
               role: "assistant",
               userQuery: text,
-              text: payload.answer || "",
-              status: payload.status,
-              citations: payload.citations || [],
-              conflictNote: payload.conflict_note || null,
-              triedQueries: payload.tried_queries || [],
-              fromCache: Boolean(payload.from_cache),
-              stepCount: payload.step_count || 0,
-              latencyMs: payload.latency_ms || 0,
-              tokens: totalTokens,
-              trace,
-              traceOpen: false,
-              sourcesOpen: true,
+              text: "Запрос остановлен пользователем.",
+              status: "ABORTED",
+              citations: [],
+              conflictNote: null,
+              triedQueries: [],
+              fromCache: false,
+              stepCount: 0,
+              latencyMs: 0,
+              tokens: 0,
+              trace: [...this.liveTrace],
+              traceOpen: this.liveTrace.length > 0,
+              sourcesOpen: false,
               copied: false,
             });
-            prefetchCitations(payload.citations || []);
-            finalized = true;
-          } else if (evName === "error") {
-            throw new Error(payload.detail || "Ошибка выполнения графа.");
-          } else {
-            state.liveTrace.push(payload);
-            state.streamingStatusText = payload.detail || "Выполняю шаг поиска...";
-            renderMessages();
-            renderInspector();
-            scrollToBottom();
           }
-        }
-      }
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        if (!finalized) {
-          state.messages.push({
-            id: `${msgId}-aborted`, role: "assistant", userQuery: text,
-            text: "Запрос остановлен пользователем.", status: "ABORTED", citations: [],
-            trace: [...state.liveTrace], traceOpen: state.liveTrace.length > 0, sourcesOpen: false,
+        } else {
+          this.messages.push({
+            id: `${msgId}-err`,
+            role: "error",
+            userQuery: text,
+            text: err instanceof Error ? err.message : String(err),
           });
         }
-      } else {
-        state.messages.push({ id: `${msgId}-err`, role: "error", userQuery: text, text: err instanceof Error ? err.message : String(err) });
+      } finally {
+        this.isStreaming = false;
+        this.abortController = null;
+        this.persistCurrentThread();
+        this.scrollToBottom();
       }
-    } finally {
-      state.isStreaming = false;
-      state.abortController = null;
-      persistCurrentThread();
-      renderAll();
-      scrollToBottom();
-    }
-  }
-
-  async function openKbModal(tab = "files", editDocId = null) {
-    if (!state.webUploadEnabled) return;
-    if (!window.__fts5Admin) {
-      if (!state.adminPromise) {
-        state.adminPromise = new Promise((resolve, reject) => {
-          const s = document.createElement("script");
-          s.src = "/static/admin.js?v=2";
-          s.onload = () => resolve();
-          s.onerror = () => reject(new Error("Не удалось загрузить модуль управления БЗ"));
-          document.head.appendChild(s);
-        });
-      }
-      try {
-        await state.adminPromise;
-      } catch (err) {
-        state.adminPromise = null;
-        alert(err.message);
-        return;
-      }
-    }
-    window.__fts5Admin.open(tab, editDocId);
-  }
-
-  function bindEvents() {
-    $("btnHistory").addEventListener("click", () => {
-      state.historyOpen = !state.historyOpen;
-      if (window.innerWidth >= 1024) localStorage.setItem(HISTORY_OPEN_KEY, String(state.historyOpen));
-      updateDrawers();
-    });
-    $("btnCloseHistory").addEventListener("click", () => { state.historyOpen = false; updateDrawers(); });
-    $("btnInspector").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; updateDrawers(); });
-    $("btnCloseInspector").addEventListener("click", () => { state.inspectorOpen = false; updateDrawers(); });
-    $("drawerBackdrop").addEventListener("click", () => {
-      if (window.innerWidth < 1024) state.historyOpen = false;
-      if (window.innerWidth < 1280) state.inspectorOpen = false;
-      updateDrawers();
-    });
-    window.addEventListener("resize", () => { updateDrawers(); });
-
-    const startNew = () => {
-      stopStreaming();
-      persistCurrentThread();
-      resetThreadView();
-      if (window.innerWidth < 1024) { state.historyOpen = false; updateDrawers(); }
-    };
-    $("btnNewChat").addEventListener("click", startNew);
-    $("btnNewChatSide").addEventListener("click", startNew);
-    $("btnNewTopic").addEventListener("click", startNew);
-
-    $("btnTheme").addEventListener("click", () => {
-      state.theme = state.theme === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", state.theme);
-      localStorage.setItem("fts5_theme", state.theme);
-      renderHeaderAndComposer();
-    });
-    $("btnLlmStatus").addEventListener("click", () => checkLlmStatus(true));
-
-    $("btnAuth").addEventListener("click", () => { $("accessCodeInput").value = state.accessCode; $("authModal").showModal(); });
-    $("btnCloseAuth").addEventListener("click", () => $("authModal").close());
-    $("btnCancelAuth").addEventListener("click", () => $("authModal").close());
-    $("authForm").addEventListener("submit", (e) => {
-      e.preventDefault();
-      state.accessCode = $("accessCodeInput").value.trim();
-      localStorage.setItem("fts5_access_code", state.accessCode);
-      $("authModal").close();
-    });
-
-    $("btnOpenKb").addEventListener("click", () => openKbModal("files"));
-    $("btnQuickKb").addEventListener("click", () => openKbModal("files"));
-
-    $("btnClearHistory").addEventListener("click", () => {
-      if (!state.confirmClearHistory) {
-        state.confirmClearHistory = true;
-        renderHistory();
-        clearTimeout(state.clearTimer);
-        state.clearTimer = setTimeout(() => { state.confirmClearHistory = false; renderHistory(); }, 3500);
-        return;
-      }
-      clearTimeout(state.clearTimer);
-      state.confirmClearHistory = false;
-      state.conversations = [];
-      localStorage.removeItem(HISTORY_KEY);
-      resetThreadView();
-    });
-
-    $("historyList").addEventListener("click", (e) => {
-      const del = e.target.closest("[data-del-conv]");
-      if (del) {
-        const cid = del.getAttribute("data-del-conv");
-        state.conversations = state.conversations.filter((c) => c.id !== cid);
-        saveConversations();
-        if (cid === state.threadId) resetThreadView();
-        else renderHistory();
-        return;
-      }
-      const item = e.target.closest("[data-conv-id]");
-      if (!item) return;
-      const cid = item.getAttribute("data-conv-id");
-      if (cid !== state.threadId) {
-        stopStreaming();
-        persistCurrentThread();
-        const target = state.conversations.find((c) => c.id === cid);
-        if (target) applySnapshot(target);
-      }
-      if (window.innerWidth < 1024) { state.historyOpen = false; updateDrawers(); }
-    });
-
-    $("profileSelect").addEventListener("change", (e) => {
-      const next = e.target.value;
-      if (state.messages.length) {
-        const prev = localStorage.getItem("fts5_profile") || next;
-        state.selectedProfile = prev;
-        persistCurrentThread();
-      }
-      state.selectedProfile = next;
-      localStorage.setItem("fts5_profile", next);
-      resetThreadView();
-    });
-
-    const promptInput = $("promptInput");
-    promptInput.addEventListener("input", () => {
-      promptInput.style.height = "auto";
-      promptInput.style.height = `${Math.min(promptInput.scrollHeight, 160)}px`;
-      $("btnSend").disabled = state.isStreaming || !promptInput.value.trim();
-    });
-    promptInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
-      }
-    });
-    $("btnSend").addEventListener("click", sendMessage);
-    $("btnStopStream").addEventListener("click", stopStreaming);
-    $("btnStopComposer").addEventListener("click", stopStreaming);
-
-    $("messageFeed").addEventListener("scroll", (e) => {
-      const el = e.target;
-      $("btnScrollBottom").hidden = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
-    });
-    $("btnScrollBottom").addEventListener("click", () => scrollToBottom(true));
-
-    const handleDocOrAction = (e) => {
-      const docBtn = e.target.closest("[data-doc-id]");
-      if (docBtn) {
-        const docId = Number(docBtn.getAttribute("data-doc-id"));
-        if (Number.isFinite(docId)) openDocument(docId);
-        return;
-      }
-      const actBtn = e.target.closest("[data-action]");
-      if (!actBtn) return;
-      const act = actBtn.getAttribute("data-action");
-      const msg = state.messages.find((m) => m.id === actBtn.getAttribute("data-msg-id"));
-      if (!msg) return;
-      if (act === "toggle-trace") { msg.traceOpen = !msg.traceOpen; renderMessages(); }
-      else if (act === "toggle-sources") { msg.sourcesOpen = msg.sourcesOpen === false; renderMessages(); }
-      else if (act === "copy-msg") {
-        navigator.clipboard.writeText(msg.text).then(() => {
-          msg.copied = true; renderMessages();
-          setTimeout(() => { msg.copied = false; renderMessages(); }, 1500);
-        });
-      } else if (act === "retry-msg" && msg.userQuery && !state.isStreaming) {
-        promptInput.value = msg.userQuery;
-        sendMessage();
-      } else if (act === "inspect-msg") {
-        state.inspectedMsgId = msg.id;
-        state.inspectorOpen = true;
-        updateDrawers();
-        renderInspector();
-      }
-    };
-    $("messageList").addEventListener("click", handleDocOrAction);
-    $("liveTraceList").addEventListener("click", handleDocOrAction);
-    $("inspectorSidebar").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-doc-id]");
-      if (btn) openDocument(Number(btn.getAttribute("data-doc-id")));
-    });
-
-    $("btnCloseDoc").addEventListener("click", () => $("docModal").close());
-    $("btnCopyDoc").addEventListener("click", async () => {
-      if (!state.activeDoc) return;
-      await navigator.clipboard.writeText(state.activeDoc.body);
-      $("btnCopyDoc").textContent = "✓ Скопировано";
-      setTimeout(() => { $("btnCopyDoc").textContent = "Копировать текст"; }, 1500);
-    });
-    $("btnEditDoc").addEventListener("click", () => {
-      const id = state.activeDoc?.id;
-      $("docModal").close();
-      if (id) openKbModal("records", id);
-    });
-
-    ["docModal", "authModal", "kbModal"].forEach((id) => {
-      $(id).addEventListener("click", (e) => {
-        if (e.target === e.currentTarget) e.currentTarget.close();
-      });
-    });
-  }
-
-  window.__fts5App = {
-    state,
-    escapeHtml,
-    formatBytes,
-    adminHeaders,
-    verifyStoredAdminCode,
-    loadHealthAndProfiles,
-    renderHeaderAndComposer,
-    selectProfileAndReset(profile) {
-      state.selectedProfile = profile;
-      localStorage.setItem("fts5_profile", profile);
-      resetThreadView();
     },
-    invalidateDocCache(profile, id) {
-      delete state.docCache[`${profile}:${id}`];
+
+    applyFinalResponse(resp, userQuery, msgId) {
+      const trace =
+        Array.isArray(resp.trace) && resp.trace.length
+          ? resp.trace
+          : [...this.liveTrace];
+      this.liveTrace = trace;
+      this.loadedDocIds = resp.loaded_doc_ids || [];
+
+      const totalTokens = resp.usage?.total_tokens || 0;
+      this.lastMetrics = {
+        stepCount: resp.step_count || 0,
+        latencyMs: resp.latency_ms || 0,
+        tokens: totalTokens,
+        fromCache: Boolean(resp.from_cache),
+      };
+
+      const assistantId = `${msgId}-a`;
+      this.inspectedMsgId = assistantId;
+
+      this.messages.push({
+        id: assistantId,
+        role: "assistant",
+        userQuery,
+        text: resp.answer || "",
+        status: resp.status,
+        citations: resp.citations || [],
+        conflictNote: resp.conflict_note || null,
+        triedQueries: resp.tried_queries || [],
+        fromCache: Boolean(resp.from_cache),
+        stepCount: resp.step_count || 0,
+        latencyMs: resp.latency_ms || 0,
+        tokens: totalTokens,
+        trace,
+        traceOpen: false,
+        sourcesOpen: true,
+        copied: false,
+      });
+
+      this.prefetchCitations(resp.citations || []);
+    },
+
+    getCachedDoc(docId) {
+      return this.docCache[`${this.selectedProfile}:${docId}`] || null;
+    },
+
+    async prefetchCitations(docIds) {
+      const ids = (docIds || []).slice(0, 5);
+      await Promise.all(
+        ids.map(async (did) => {
+          const key = `${this.selectedProfile}:${did}`;
+          if (this.docCache[key]) return;
+          try {
+            const res = await fetch(
+              `/api/documents/${encodeURIComponent(this.selectedProfile)}/${did}`
+            );
+            if (res.ok) {
+              this.docCache[key] = await res.json();
+            }
+          } catch {
+            // Prefetch is best-effort for richer source labels.
+          }
+        })
+      );
+    },
+
+    async openDocument(docId) {
+      const dialog = document.getElementById("docModal");
+      const key = `${this.selectedProfile}:${docId}`;
+      const cached = this.docCache[key];
+
+      this.docError = "";
+      this.copiedDoc = false;
+
+      if (cached) {
+        this.activeDoc = cached;
+        this.docLoading = false;
+        if (dialog && !dialog.open) dialog.showModal();
+        return;
+      }
+
+      this.activeDoc = null;
+      this.docLoading = true;
+      if (dialog && !dialog.open) dialog.showModal();
+
+      try {
+        const res = await fetch(
+          `/api/documents/${encodeURIComponent(this.selectedProfile)}/${docId}`
+        );
+        if (!res.ok) {
+          throw new Error(`Документ #${docId} не найден (HTTP ${res.status})`);
+        }
+        const doc = await res.json();
+        this.docCache[key] = doc;
+        this.activeDoc = doc;
+      } catch (err) {
+        this.docError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.docLoading = false;
+      }
+    },
+
+    closeDocModal() {
+      const dialog = document.getElementById("docModal");
+      if (dialog && dialog.open) dialog.close();
+    },
+
+    async copyDocBody() {
+      if (!this.activeDoc) return;
+      await navigator.clipboard.writeText(this.activeDoc.body);
+      this.copiedDoc = true;
+      setTimeout(() => {
+        this.copiedDoc = false;
+      }, 1600);
+    },
+
+    openAuthModal() {
+      this.accessCodeDraft = this.accessCode;
+      const dialog = document.getElementById("authModal");
+      if (dialog && !dialog.open) dialog.showModal();
+    },
+
+    closeAuthModal() {
+      const dialog = document.getElementById("authModal");
+      if (dialog && dialog.open) dialog.close();
+    },
+
+    saveAccessCode() {
+      this.accessCode = this.accessCodeDraft.trim();
+      localStorage.setItem("fts5_access_code", this.accessCode);
+      this.closeAuthModal();
+    },
+
+    async checkLlmStatus(forceRefresh = false) {
+      if (this.llmChecking) return;
+      this.llmChecking = true;
+      try {
+        const url = forceRefresh ? "/api/llm/status?refresh=true" : "/api/llm/status";
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          this.llmStatus = {
+            status: data.status || "unreachable",
+            model: data.model || this.llmStatus.model || "",
+            provider: data.provider || this.llmStatus.provider || "",
+            latencyMs: typeof data.latency_ms === "number" ? data.latency_ms : null,
+            detail: data.detail || "",
+            checkedAt: data.checked_at || "",
+          };
+        }
+      } catch {
+        this.llmStatus = {
+          ...this.llmStatus,
+          status: "unreachable",
+          detail: "Не удалось проверить статус LLM.",
+        };
+      } finally {
+        this.llmChecking = false;
+      }
+    },
+
+    llmStatusLabel() {
+      const st = this.llmStatus.status;
+      if (this.llmChecking && st === "checking") return "Проверка...";
+      if (st === "active") {
+        return this.llmStatus.latencyMs !== null
+          ? `Активна · ${Math.round(this.llmStatus.latencyMs)} ms`
+          : "Активна";
+      }
+      if (st === "unconfigured") return "Нет ключа";
+      if (st === "auth_error") return "Ошибка ключа";
+      return "Недоступна";
+    },
+
+    llmDotClass() {
+      const st = this.llmStatus.status;
+      if (st === "active") return "bg-emerald-500";
+      if (st === "checking" || st === "unconfigured") return "bg-amber-400";
+      return "bg-rose-500";
+    },
+
+    adminHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (this.adminCode) {
+        headers["X-Admin-Code"] = this.adminCode;
+      }
+      return headers;
+    },
+
+    async verifyStoredAdminCode() {
+      try {
+        const res = await fetch("/api/admin/verify", {
+          method: "POST",
+          headers: this.adminHeaders(),
+        });
+        this.adminUnlocked = res.ok;
+        if (!res.ok) {
+          this.adminCode = "";
+          sessionStorage.removeItem("fts5_admin_code");
+        }
+      } catch {
+        this.adminUnlocked = false;
+      }
+    },
+
+    async submitAdminLogin() {
+      const code = this.adminCodeDraft.trim();
+      if (!code) {
+        this.adminAuthError = "Введите пароль администратора.";
+        return;
+      }
+      this.adminVerifying = true;
+      this.adminAuthError = "";
+      try {
+        const res = await fetch("/api/admin/verify", {
+          method: "POST",
+          headers: { "X-Admin-Code": code },
+        });
+        if (!res.ok) {
+          if (res.status === 429) {
+            const data = await res.json().catch(() => null);
+            this.adminAuthError = data?.detail || "Слишком много попыток. Попробуйте позже.";
+          } else if (res.status === 403) {
+            this.adminAuthError = "Управление БЗ отключено на сервере.";
+          } else {
+            this.adminAuthError = "Неверный пароль администратора.";
+          }
+          return;
+        }
+        this.adminCode = code;
+        sessionStorage.setItem("fts5_admin_code", code);
+        this.adminCodeDraft = "";
+        this.showAdminCode = false;
+        this.adminUnlocked = true;
+        await this.refreshKbProfileData();
+      } catch (err) {
+        this.adminAuthError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.adminVerifying = false;
+      }
+    },
+
+    logoutAdmin() {
+      this.adminCode = "";
+      this.adminCodeDraft = "";
+      sessionStorage.removeItem("fts5_admin_code");
+      if (this.adminAuthRequired) {
+        this.adminUnlocked = false;
+      }
+      this.kbSources = [];
+      this.skillContent = "";
+      this.kbDocs = [];
+      this.kbDocsTotal = 0;
+      this.kbDocEditorOpen = false;
+      this.pendingEditDocId = null;
+    },
+
+    async openKbModal(tab = "files", editDocId = null) {
+      if (!this.webUploadEnabled) return;
+      this.kbTab = tab;
+      this.kbProfile = this.selectedProfile || "support";
+      this.kbNewProfileMode = false;
+      this.kbNewProfileInput = "";
+      this.kbUploadError = "";
+      this.skillError = "";
+      this.skillSaved = false;
+      this.kbDeleteConfirm = "";
+      this.kbDocsError = "";
+      this.kbDocError = "";
+      this.kbDocSaved = false;
+      this.pendingEditDocId = editDocId;
+
+      const dialog = document.getElementById("kbModal");
+      if (dialog && !dialog.open) dialog.showModal();
+
+      if (!this.adminAuthRequired) {
+        this.adminUnlocked = true;
+      } else if (this.adminCode && !this.adminUnlocked) {
+        await this.verifyStoredAdminCode();
+      }
+
+      if (this.adminAuthRequired && !this.adminUnlocked) {
+        this.showAdminCode = false;
+        this.$nextTick(() => {
+          const input = document.getElementById("adminCodeInput");
+          if (input) input.focus();
+        });
+      }
+
+      if (this.adminUnlocked) {
+        await this.refreshKbProfileData();
+      }
+    },
+
+    async openEditDocumentFromModal(docId) {
+      this.closeDocModal();
+      await this.openKbModal("records", docId);
+    },
+
+    closeKbModal() {
+      this.pendingEditDocId = null;
+      const dialog = document.getElementById("kbModal");
+      if (dialog && dialog.open) dialog.close();
+    },
+
+    async onKbProfileChange() {
+      this.kbNewProfileMode = false;
+      this.kbImportResults = null;
+      this.kbUploadError = "";
+      this.skillError = "";
+      this.skillSaved = false;
+      this.skillGenStats = "";
+      this.kbDeleteConfirm = "";
+      this.kbDocsOffset = 0;
+      this.kbDocsQuery = "";
+      this.kbDocsCategory = "";
+      this.pendingEditDocId = null;
+      await this.refreshKbProfileData();
+    },
+
+    startNewKbProfile() {
+      this.kbNewProfileMode = true;
+      this.kbNewProfileInput = "";
+      this.kbImportResults = null;
+      this.kbUploadError = "";
+      this.kbSources = [];
+      this.kbDocs = [];
+      this.kbDocsTotal = 0;
+      this.kbDocsCategories = [];
+      this.startNewKbDoc();
+      this.skillExists = false;
+      this.skillContent = "";
+      this.skillGenStats = "";
+    },
+
+    confirmNewKbProfile() {
+      const clean = this.kbNewProfileInput
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (!clean) {
+        this.kbUploadError = "Введите имя профиля латиницей (a-z, 0-9, -, _).";
+        return;
+      }
+      this.kbProfile = clean;
+      this.kbNewProfileMode = false;
+      this.kbUploadError = "";
+      this.refreshKbProfileData();
+    },
+
+    async refreshKbProfileData() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      const tasks = [this.loadKbSources(), this.loadProfileSkill()];
+      if (this.kbTab === "records" || this.pendingEditDocId !== null) {
+        tasks.push(this.loadKbDocuments(true));
+      }
+      await Promise.all(tasks);
+      if (this.pendingEditDocId !== null) {
+        await this.openAdminRecordById(this.pendingEditDocId);
+        this.pendingEditDocId = null;
+      }
+    },
+
+    handleKbDrop(event) {
+      this.kbDragOver = false;
+      const dropped = Array.from(event.dataTransfer?.files || []);
+      this.appendKbFiles(dropped);
+    },
+
+    handleKbFileInput(event) {
+      const picked = Array.from(event.target?.files || []);
+      this.appendKbFiles(picked);
+      event.target.value = "";
+    },
+
+    appendKbFiles(fileList) {
+      this.kbUploadError = "";
+      const allowed = [".xlsx", ".xlsm", ".csv", ".pdf", ".docx", ".md", ".txt", ".jsonl"];
+      const next = [...this.kbSelectedFiles];
+      for (const file of fileList) {
+        const lower = file.name.toLowerCase();
+        const validExt = allowed.some((ext) => lower.endsWith(ext));
+        if (!validExt) {
+          this.kbUploadError = `Неподдерживаемый формат файла: ${file.name}`;
+          continue;
+        }
+        if (file.size > this.maxUploadMb * 1024 * 1024) {
+          this.kbUploadError = `Файл "${file.name}" превышает лимит ${this.maxUploadMb} МБ.`;
+          continue;
+        }
+        const dup = next.some((f) => f.name === file.name && f.size === file.size);
+        if (!dup) next.push(file);
+      }
+      this.kbSelectedFiles = next;
+    },
+
+    removeKbFile(idx) {
+      this.kbSelectedFiles = this.kbSelectedFiles.filter((_, i) => i !== idx);
+    },
+
+    formatBytes(bytes) {
+      if (!bytes) return "0 B";
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    },
+
+    async uploadKbFiles() {
+      if (this.kbUploading || this.kbSelectedFiles.length === 0) return;
+      if (this.kbNewProfileMode && this.kbNewProfileInput.trim()) {
+        this.confirmNewKbProfile();
+      }
+      const targetProfile = this.kbProfile.trim();
+      if (!/^[a-zA-Z0-9_-]+$/.test(targetProfile)) {
+        this.kbUploadError = "Имя профиля должно состоять из латинских букв, цифр, - или _.";
+        return;
+      }
+
+      this.kbUploading = true;
+      this.kbUploadError = "";
+      this.kbImportResults = null;
+
+      try {
+        const formData = new FormData();
+        for (const file of this.kbSelectedFiles) {
+          formData.append("files", file);
+        }
+        formData.append("overwrite", String(Boolean(this.kbOverwrite)));
+        formData.append("default_category", this.kbDefaultCategory.trim());
+
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(targetProfile)}/import`,
+          {
+            method: "POST",
+            headers: this.adminHeaders(),
+            body: formData,
+          }
+        );
+
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Сессия администратора истекла. Введите пароль снова.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки (HTTP ${res.status})`);
+        }
+
+        const data = await res.json();
+        this.kbImportResults = data;
+        this.kbSelectedFiles = [];
+        this.kbOverwrite = false;
+
+        await Promise.all([this.loadHealthAndProfiles(), this.loadKbSources()]);
+        this.selectedProfile = targetProfile;
+        localStorage.setItem("fts5_profile", targetProfile);
+      } catch (err) {
+        this.kbUploadError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbUploading = false;
+      }
+    },
+
+    async loadKbSources() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      this.kbSourcesLoading = true;
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/sources`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          return;
+        }
+        if (res.ok) {
+          this.kbSources = await res.json();
+        }
+      } catch (err) {
+        console.error("Failed to load sources:", err);
+      } finally {
+        this.kbSourcesLoading = false;
+      }
+    },
+
+    async removeKbSource(sourceFile) {
+      if (this.kbDeleteConfirm !== sourceFile) {
+        this.kbDeleteConfirm = sourceFile;
+        setTimeout(() => {
+          if (this.kbDeleteConfirm === sourceFile) this.kbDeleteConfirm = "";
+        }, 3500);
+        return;
+      }
+      this.kbDeleteConfirm = "";
+      try {
+        const url = `/api/profiles/${encodeURIComponent(this.kbProfile)}/sources?source_file=${encodeURIComponent(sourceFile)}`;
+        const res = await fetch(url, {
+          method: "DELETE",
+          headers: this.adminHeaders(),
+        });
+        if (res.ok) {
+          await Promise.all([this.loadKbSources(), this.loadHealthAndProfiles()]);
+        }
+      } catch (err) {
+        this.kbUploadError = err instanceof Error ? err.message : String(err);
+      }
+    },
+
+    async loadProfileSkill() {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      this.skillLoading = true;
+      this.skillError = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          this.skillExists = Boolean(data.exists);
+          this.skillPath = data.path || "";
+          this.skillContent = data.content || "";
+        }
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillLoading = false;
+      }
+    },
+
+    async generateProfileSkillWithAI() {
+      if (this.skillGenerating || !this.kbProfile) return;
+      this.skillGenerating = true;
+      this.skillError = "";
+      this.skillSaved = false;
+      this.skillGenStats = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill/generate`,
+          {
+            method: "POST",
+            headers: this.adminHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ user_notes: this.skillNotes }),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка генерации (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.skillContent = data.content || "";
+        const tok = data.usage?.total_tokens || 0;
+        this.skillGenStats = `Черновик создан по ${data.sampled_docs} док.${tok ? ` · ${tok} tok` : ""}. Проверьте и нажмите «Сохранить».`;
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillGenerating = false;
+      }
+    },
+
+    async saveProfileSkill() {
+      if (this.skillSaving || !this.skillContent.trim() || !this.kbProfile) return;
+      this.skillSaving = true;
+      this.skillError = "";
+      this.skillSaved = false;
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/skill`,
+          {
+            method: "PUT",
+            headers: this.adminHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ content: this.skillContent }),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка сохранения (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.skillExists = Boolean(data.exists);
+        this.skillPath = data.path || "";
+        this.skillSaved = true;
+        await this.loadHealthAndProfiles();
+        setTimeout(() => {
+          this.skillSaved = false;
+        }, 2500);
+      } catch (err) {
+        this.skillError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.skillSaving = false;
+      }
+    },
+
+    useKbProfileInChat() {
+      if (this.kbProfile) {
+        this.selectedProfile = this.kbProfile;
+        localStorage.setItem("fts5_profile", this.selectedProfile);
+        this.resetThreadView();
+      }
+      this.closeKbModal();
+    },
+
+    searchKbDocumentsDebounced() {
+      clearTimeout(this.kbDocsTimer);
+      this.kbDocsTimer = setTimeout(() => {
+        this.loadKbDocuments(true);
+      }, 240);
+    },
+
+    async loadKbDocuments(resetOffset = false) {
+      if (!this.adminUnlocked || !this.kbProfile) return;
+      if (resetOffset) this.kbDocsOffset = 0;
+      this.kbDocsLoading = true;
+      this.kbDocsError = "";
+      try {
+        const params = new URLSearchParams({
+          limit: String(this.kbDocsLimit),
+          offset: String(this.kbDocsOffset),
+        });
+        if (this.kbDocsQuery.trim()) params.set("q", this.kbDocsQuery.trim());
+        if (this.kbDocsCategory.trim()) params.set("category", this.kbDocsCategory.trim());
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents?${params.toString()}`,
+          { headers: this.adminHeaders() }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки записей (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.kbDocs = Array.isArray(data.items) ? data.items : [];
+        this.kbDocsTotal = Number(data.total || 0);
+        this.kbDocsCategories = Array.isArray(data.categories) ? data.categories : [];
+        if (this.kbDocForm.id) {
+          const match = this.kbDocs.find((d) => d.id === this.kbDocForm.id);
+          if (match) this.selectKbDoc(match, false);
+        } else if (this.kbDocs.length > 0 && !this.kbDocEditorOpen && !this.kbDocForm.title) {
+          this.selectKbDoc(this.kbDocs[0], false);
+        }
+      } catch (err) {
+        this.kbDocsError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbDocsLoading = false;
+      }
+    },
+
+    async openAdminRecordById(docId) {
+      const existing = this.kbDocs.find((d) => d.id === docId);
+      if (existing) {
+        this.selectKbDoc(existing, true);
+        return;
+      }
+      this.kbDocsQuery = String(docId);
+      this.kbDocsCategory = "";
+      await this.loadKbDocuments(true);
+      const loaded = this.kbDocs.find((d) => d.id === docId) || this.kbDocs[0];
+      if (loaded) {
+        this.selectKbDoc(loaded, true);
+      }
+    },
+
+    selectKbDoc(doc, openMobileEditor = true) {
+      const cats = Array.isArray(doc.categories) && doc.categories.length
+        ? doc.categories
+        : String(doc.category || "").split(",").map((s) => s.trim()).filter(Boolean);
+      this.kbDocForm = {
+        id: doc.id,
+        title: doc.title || "",
+        categoriesText: cats.join("\n"),
+        tags: doc.tags || "",
+        body: doc.body || "",
+        source_file: doc.source_file || "manual",
+        updated_at: doc.updated_at || "",
+      };
+      this.kbDocSaved = false;
+      this.kbDocError = "";
+      this.kbDocDeleteConfirm = false;
+      if (openMobileEditor) this.kbDocEditorOpen = true;
+    },
+
+    startNewKbDoc() {
+      this.kbDocForm = {
+        id: null,
+        title: "",
+        categoriesText: this.kbDocsCategory || "",
+        tags: "",
+        body: "",
+        source_file: "manual",
+        updated_at: "",
+      };
+      this.kbDocSaved = false;
+      this.kbDocError = "";
+      this.kbDocDeleteConfirm = false;
+      this.kbDocEditorOpen = true;
+    },
+
+    addCategoryChipToForm(cat) {
+      const current = this.kbDocForm.categoriesText
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!current.some((c) => c.toLowerCase() === cat.toLowerCase())) {
+        current.push(cat);
+        this.kbDocForm.categoriesText = current.join("\n");
+      }
+    },
+
+    async saveKbDoc() {
+      if (this.kbDocSaving || !this.kbProfile) return;
+      const title = this.kbDocForm.title.trim();
+      const body = this.kbDocForm.body.trim();
+      if (!title || !body) {
+        this.kbDocError = "Заполните заголовок/вопрос и текст ответа.";
+        return;
+      }
+      const categories = this.kbDocForm.categoriesText
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      this.kbDocSaving = true;
+      this.kbDocError = "";
+      this.kbDocSaved = false;
+      try {
+        const isEdit = this.kbDocForm.id !== null;
+        const url = isEdit
+          ? `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents/${this.kbDocForm.id}`
+          : `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents`;
+        const res = await fetch(url, {
+          method: isEdit ? "PUT" : "POST",
+          headers: this.adminHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            title,
+            body,
+            categories,
+            category: categories.join(", "),
+            tags: this.kbDocForm.tags.trim(),
+            source_file: this.kbDocForm.source_file.trim() || "manual",
+          }),
+        });
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка сохранения (HTTP ${res.status})`);
+        }
+        const saved = await res.json();
+        delete this.docCache[`${this.kbProfile}:${saved.id}`];
+        this.selectKbDoc(saved, true);
+        this.kbDocSaved = true;
+        setTimeout(() => {
+          this.kbDocSaved = false;
+        }, 2500);
+        await Promise.all([
+          this.loadKbDocuments(false),
+          this.loadHealthAndProfiles(),
+          this.loadKbSources(),
+        ]);
+      } catch (err) {
+        this.kbDocError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.kbDocSaving = false;
+      }
+    },
+
+    async deleteKbDoc() {
+      const targetId = this.kbDocForm.id;
+      if (targetId === null || !this.kbProfile) return;
+      if (!this.kbDocDeleteConfirm) {
+        this.kbDocDeleteConfirm = true;
+        setTimeout(() => {
+          if (this.kbDocForm.id === targetId) this.kbDocDeleteConfirm = false;
+        }, 3500);
+        return;
+      }
+      this.kbDocDeleteConfirm = false;
+      this.kbDocError = "";
+      try {
+        const res = await fetch(
+          `/api/profiles/${encodeURIComponent(this.kbProfile)}/documents/${targetId}`,
+          {
+            method: "DELETE",
+            headers: this.adminHeaders(),
+          }
+        );
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка удаления (HTTP ${res.status})`);
+        }
+        delete this.docCache[`${this.kbProfile}:${targetId}`];
+        this.startNewKbDoc();
+        this.kbDocEditorOpen = false;
+        await Promise.all([
+          this.loadKbDocuments(false),
+          this.loadHealthAndProfiles(),
+          this.loadKbSources(),
+        ]);
+      } catch (err) {
+        this.kbDocError = err instanceof Error ? err.message : String(err);
+      }
     },
   };
-
-  localStorage.setItem("fts5_thread_id", state.threadId);
-  loadConversations();
-  const active = state.conversations.find((c) => c.id === state.threadId);
-  if (active) applySnapshot(active);
-  bindEvents();
-  renderAll();
-  loadHealthAndProfiles().then(() => checkLlmStatus(false));
-})();
+}

@@ -45,6 +45,7 @@ services:
       API_BASE_URL: http://api:8000
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_ALLOWLIST: "${TELEGRAM_ALLOWLIST:-}"
+      WEB_ACCESS_CODE: "${WEB_ACCESS_CODE:-}"
       DEFAULT_PROFILE: "${DEFAULT_PROFILE:-support}"
 
 volumes:

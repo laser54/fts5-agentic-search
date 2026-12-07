@@ -1,182 +1,1627 @@
 <!DOCTYPE html>
 <html lang="ru" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>FTS5 Agentic — База знаний</title>
-  <script>document.documentElement.setAttribute("data-theme",localStorage.getItem("fts5_theme")||"dark");</script>
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>FTS5 Agentic — Zero-Infra поиск по базе знаний</title>
+  <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/inter-cyrillic-wght-normal.woff2" crossorigin />
+  <script src="/static/vendor/tailwindcss.js"></script>
+  <script defer src="/static/app.js"></script>
+  <script defer src="/static/vendor/alpine.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
-<div class="app-shell">
-  <header class="topbar">
-    <div class="brand-wrap">
-      <button id="btnHistory" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" title="История диалогов" aria-label="История диалогов">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+<body class="sh-app-shell overflow-hidden flex flex-col" x-data="agenticSearchApp()" x-init="init()" x-cloak>
+
+  <!-- Modern Glass Header with Slogan -->
+  <header class="shrink-0 h-14 border-b sh-border sh-header px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 z-20">
+    <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+      <!-- Left History Sidebar Toggle -->
+      <button type="button"
+              @click="toggleHistory()"
+              class="sh-btn h-9 w-9 shrink-0 relative"
+              :class="historyOpen ? 'sh-btn-secondary' : 'sh-btn-ghost'"
+              title="История диалогов"
+              aria-label="История диалогов">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="2"/>
+          <path d="M9 3v18"/>
+        </svg>
+        <span x-show="conversations.length > 0 && !historyOpen"
+              class="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
       </button>
-      <div class="sh-brand-mark" aria-hidden="true">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+
+      <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 sh-brand-mark" aria-hidden="true">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="m20 20-3.5-3.5"/>
+          <path d="M11 8v6M8 11h6"/>
+        </svg>
       </div>
-      <div class="truncate">
-        <div class="brand-title truncate">FTS5 Agentic</div>
-        <div class="brand-sub hide-xs truncate">Zero-Infra Knowledge Base</div>
+
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <h1 class="text-sm font-semibold tracking-tight leading-none truncate">
+            FTS5 Agentic
+          </h1>
+          <button type="button"
+                  @click="checkLlmStatus(true)"
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border sh-border sh-text-muted hover:text-[var(--foreground)] hover:border-[var(--border-strong)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  style="background-color: var(--secondary);"
+                  :title="`${llmStatus.model || 'LLM'} (${llmStatusLabel()}): ${llmStatus.detail} — нажмите для проверки`">
+            <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="[isStreaming || llmChecking ? 'animate-pulse' : '', isStreaming ? 'bg-amber-400' : llmDotClass()]"></span>
+            <span class="hidden sm:inline font-mono max-w-[160px] truncate"
+                  x-text="isStreaming ? 'Поиск...' : (llmStatus.model || 'LLM')"></span>
+            <span class="hidden md:inline text-[10px] tabular-nums"
+                  x-show="!isStreaming && llmStatus.status === 'active' && llmStatus.latencyMs !== null"
+                  x-text="`· ${Math.round(llmStatus.latencyMs)}ms`"></span>
+          </button>
+        </div>
+        <p class="text-[11px] leading-tight sh-text-muted truncate mt-0.5">
+          Zero-Infra поиск по базе знаний
+        </p>
       </div>
     </div>
 
-    <div class="top-actions">
-      <button id="btnLlmStatus" type="button" class="sh-badge" title="Проверить статус LLM">
-        <span id="llmDot" class="dot dot-warn"></span>
-        <span id="llmLabel" class="tabular-nums">Проверка...</span>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <!-- New Conversation -->
+      <button type="button"
+              @click="newQuestion()"
+              class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-3"
+              title="Начать новую тему с чистым контекстом"
+              aria-label="Новый диалог">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"/>
+        </svg>
+        <span class="hidden sm:inline">Новый диалог</span>
       </button>
-      <button id="btnNewChat" type="button" class="sh-btn sh-btn-secondary sh-btn-sm" title="Начать новый диалог">
-        <span>+</span><span class="hide-xs">Новый</span>
+
+      <!-- Inspector Toggle -->
+      <button type="button"
+              @click="inspectorOpen = !inspectorOpen"
+              class="sh-btn h-9 w-9 sm:w-auto sm:px-3 relative"
+              :class="inspectorOpen ? 'sh-btn-secondary' : 'sh-btn-outline'"
+              title="Трассировка и контекст"
+              aria-label="Трассировка и контекст">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="2"/>
+          <path d="M15 3v18"/>
+        </svg>
+        <span class="hidden sm:inline">Инспектор</span>
+        <span x-show="loadedDocIds.length > 0"
+              class="font-mono text-[10px] px-1.5 py-0.5 rounded-full tabular-nums hidden sm:inline-flex"
+              style="background-color: var(--accent); color: var(--foreground);"
+              x-text="loadedDocIds.length"></span>
+        <span x-show="loadedDocIds.length > 0"
+              class="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full font-mono text-[10px] font-semibold flex items-center justify-center tabular-nums"
+              style="background-color: var(--primary); color: var(--primary-foreground);"
+              x-text="loadedDocIds.length"></span>
       </button>
-      <button id="btnInspector" type="button" class="sh-btn sh-btn-outline sh-btn-sm" title="Инспектор и Search Trace">
-        <span class="hide-xs">Инспектор</span>
-        <span id="loadedDocsBadge" class="sh-badge tabular-nums">0</span>
+
+      <!-- Access Code -->
+      <button type="button"
+              x-show="authRequired"
+              @click="openAuthModal()"
+              class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-2.5"
+              :title="accessCode ? 'Код доступа задан' : 'Требуется код доступа'"
+              aria-label="Код доступа">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.5" cy="15.5" r="5.5"/>
+          <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>
+        </svg>
+        <span class="hidden md:inline" x-text="accessCode ? 'Ключ OK' : 'Доступ'"></span>
       </button>
-      <button id="btnAuth" type="button" class="sh-btn sh-btn-outline sh-btn-icon" title="Код доступа" aria-label="Код доступа" hidden>🔑</button>
-      <button id="btnTheme" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" title="Переключить тему" aria-label="Переключить тему">🌙</button>
+
+      <!-- Docs Portal -->
+      <a href="/docs/"
+         class="sh-btn sh-btn-ghost h-9 w-9 md:w-auto md:px-2.5"
+         title="Документация и руководство (/docs)"
+         aria-label="Документация">
+        <svg class="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+        </svg>
+        <span class="hidden md:inline">Документация</span>
+      </a>
+
+      <!-- Theme Switcher -->
+      <button type="button"
+              @click="toggleTheme()"
+              class="sh-btn sh-btn-ghost h-9 w-9"
+              :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'"
+              aria-label="Переключить тему">
+        <svg x-show="theme === 'dark'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+        </svg>
+        <svg x-show="theme === 'light'" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+        </svg>
+      </button>
     </div>
   </header>
 
-  <div class="workspace">
-    <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+  <!-- Workspace: Collapsible History + Conversation + Collapsible Inspector -->
+  <main class="flex-1 min-h-0 flex relative overflow-hidden">
 
-    <aside id="historySidebar" class="sidebar" aria-label="История диалогов">
-      <div class="drawer-head">
-        <span>Диалоги</span>
-        <div class="row">
-          <button id="btnNewChatSide" type="button" class="sh-btn sh-btn-secondary sh-btn-sm">+ Новый</button>
-          <button id="btnCloseHistory" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" aria-label="Закрыть">✕</button>
-        </div>
-      </div>
-      <div id="historyList" class="drawer-body thin-scroll"></div>
-      <div class="drawer-foot">
-        <button id="btnOpenKb" type="button" class="sh-btn sh-btn-secondary" hidden>
-          <span id="kbStatusDot" class="dot dot-warn"></span>
-          <span>Управление БЗ</span>
+    <!-- Mobile Backdrop for History Drawer -->
+    <div x-show="historyOpen"
+         @click="historyOpen = false"
+         class="lg:hidden fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px]"></div>
+
+    <!-- Collapsible Left Sidebar: Conversation History -->
+    <aside x-show="historyOpen"
+           class="sh-drawer fixed lg:static inset-y-0 left-0 z-40 w-[min(300px,86vw)] lg:w-[264px] shrink-0 border-r sh-border flex flex-col min-h-0"
+           style="background-color: var(--card);">
+
+      <!-- History Header + New Chat -->
+      <div class="shrink-0 p-3 border-b sh-border flex items-center gap-2">
+        <button type="button"
+                @click="newQuestion()"
+                class="sh-btn sh-btn-outline h-9 flex-1 justify-start px-3"
+                title="Начать новую тему с чистым контекстом">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+          <span>Новый диалог</span>
         </button>
-        <button id="btnClearHistory" type="button" class="sh-btn sh-btn-ghost sh-btn-sm" hidden>Очистить историю</button>
+
+        <button type="button"
+                @click="historyOpen = false"
+                class="lg:hidden sh-btn sh-btn-ghost h-9 w-9 shrink-0"
+                aria-label="Закрыть историю">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
       </div>
-    </aside>
 
-    <main class="chat-col">
-      <div id="messageFeed" class="feed thin-scroll">
-        <div class="feed-inner">
-          <section id="emptyState" class="empty-state">
-            <div class="empty-icon" aria-hidden="true">🔍</div>
-            <h1 class="empty-title">Поиск по базе знаний</h1>
-            <p class="empty-desc">Агент ищет по SQLite FTS5, открывает полные тексты и отвечает строго по документам со ссылками <code class="sh-inline-code">[#id]</code>.</p>
-            <div class="sh-card guide-card">
-              <strong>Один диалог = одна тема</strong>
-              <ul>
-                <li>Для уточнений по найденному вопросу продолжайте в этом же треде — открытые документы остаются в кэше.</li>
-                <li>Для новой несвязанной темы нажмите <strong>+ Новый</strong>, чтобы не смешивать контекст.</li>
-              </ul>
-            </div>
-          </section>
+      <!-- Saved Threads List -->
+      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-2 space-y-1">
+        <div class="px-2 py-1 flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider sh-text-muted">
+            Диалоги
+          </span>
+          <span x-show="conversations.length > 0"
+                class="font-mono text-[10px] sh-text-muted tabular-nums"
+                x-text="conversations.length"></span>
+        </div>
 
-          <div id="messageList" class="feed-inner" style="width:100%;max-width:none;gap:0.9rem;"></div>
+        <template x-if="conversations.length === 0">
+          <div class="mx-1 mt-1 p-3.5 rounded-xl border border-dashed sh-border text-xs leading-relaxed sh-text-muted">
+            Здесь появятся ваши прошлые диалоги. Переключение между ними восстанавливает историю и кэш <span class="sh-inline-code">loaded_docs</span>.
+          </div>
+        </template>
 
-          <section id="liveStreamCard" class="sh-card msg-assistant fade-slide-in" hidden>
-            <div class="row-between">
-              <div class="row">
-                <span class="dot dot-ok"></span>
-                <span id="liveStatusText" class="sh-shimmer" style="font-weight:500;">Маршрутизация запроса...</span>
+        <template x-for="conv in conversations" :key="conv.id">
+          <div class="group relative flex items-center gap-1 rounded-lg transition-colors"
+               :style="conv.id === threadId ? 'background-color: var(--accent);' : ''">
+            <button type="button"
+                    @click="selectConversation(conv.id)"
+                    class="flex-1 min-w-0 text-left px-2.5 py-2 rounded-lg hover:bg-[var(--accent)]/60 transition-colors cursor-pointer">
+              <div class="text-xs font-medium truncate pr-6"
+                   :style="conv.id === threadId ? 'color: var(--foreground);' : ''"
+                   x-text="conv.title"></div>
+              <div class="flex items-center gap-1.5 mt-0.5 text-[10px] sh-text-muted font-mono">
+                <span class="truncate max-w-[90px]" x-text="conv.profile"></span>
+                <span>·</span>
+                <span x-text="formatRelativeTime(conv.updatedAt)"></span>
               </div>
-              <button id="btnStopStream" type="button" class="sh-btn sh-btn-secondary sh-btn-sm">Стоп</button>
-            </div>
-            <div id="liveTraceList" class="sh-muted trace-list" hidden></div>
-          </section>
-        </div>
+            </button>
 
-        <button id="btnScrollBottom" type="button" class="sh-btn sh-btn-secondary sh-btn-sm scroll-fab" hidden>↓ Вниз</button>
-      </div>
-
-      <footer class="sh-composer-dock">
-        <div class="composer-inner">
-          <div id="topicBar" class="topic-bar" hidden>
-            <span id="topicSummary" class="truncate"></span>
-            <button id="btnNewTopic" type="button" class="sh-btn sh-btn-secondary sh-btn-sm">+ Новая тема</button>
+            <button type="button"
+                    @click.stop="deleteConversation(conv.id)"
+                    class="absolute right-1.5 top-1/2 -translate-y-1/2 sh-btn sh-btn-ghost h-7 w-7 opacity-75 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                    title="Удалить диалог"
+                    aria-label="Удалить диалог">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18"/>
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+              </svg>
+            </button>
           </div>
+        </template>
+      </div>
 
-          <div class="sh-composer">
-            <div class="composer-meta">
-              <label for="profileSelect" class="sh-text-muted" style="font-size:0.72rem;">База:</label>
-              <select id="profileSelect" class="select select-sm"></select>
-              <button id="btnQuickKb" type="button" class="sh-btn sh-btn-ghost sh-btn-sm" title="Управление базой знаний" hidden>⚙ БЗ</button>
-              <span id="contextPill" class="sh-badge tabular-nums">В контексте: 0 док.</span>
-            </div>
-            <div class="composer-input-row">
-              <textarea id="promptInput" class="prompt-input" rows="1" placeholder="Задайте вопрос по базе знаний..."></textarea>
-              <button id="btnStopComposer" type="button" class="sh-btn sh-btn-secondary" hidden>Стоп</button>
-              <button id="btnSend" type="button" class="sh-btn sh-btn-primary">Отправить</button>
-            </div>
-          </div>
+      <!-- History Footer -->
+      <div class="shrink-0 border-t sh-border p-2.5 space-y-2"
+           style="padding-bottom: max(0.625rem, env(safe-area-inset-bottom));">
+        <button type="button"
+                x-show="webUploadEnabled"
+                @click="openKbModal('files')"
+                class="sh-btn sh-btn-outline h-8 w-full justify-between px-2.5">
+          <span class="inline-flex items-center gap-2">
+            <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" x2="12" y1="3" y2="15"/>
+            </svg>
+            <span>Управление БЗ</span>
+          </span>
+          <svg x-show="adminAuthRequired && !adminUnlocked"
+               class="w-3 h-3 sh-text-muted shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span x-show="adminAuthRequired && adminUnlocked"
+                class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                title="Сессия администратора активна"></span>
+        </button>
+
+        <div class="flex items-center justify-between gap-2 px-1 text-[11px] sh-text-muted">
+          <span class="truncate">Локально в браузере</span>
+          <button type="button"
+                  x-show="conversations.length > 0"
+                  @click="requestClearHistory()"
+                  class="sh-btn h-6 px-1.5 text-[11px]"
+                  :class="confirmClearHistory ? 'sh-badge-error' : 'sh-btn-ghost'"
+                  x-text="confirmClearHistory ? 'Подтвердить?' : 'Очистить'"></button>
         </div>
-      </footer>
-    </main>
-
-    <aside id="inspectorSidebar" class="inspector" aria-label="Инспектор поиска">
-      <div class="drawer-head">
-        <span>Search Trace &amp; Контекст</span>
-        <button id="btnCloseInspector" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" aria-label="Закрыть">✕</button>
       </div>
-      <div class="drawer-body thin-scroll">
-        <div id="inspectorMetrics" class="metric-grid"></div>
-        <div class="insp-sec-title">Модель LLM</div>
-        <div id="inspectorLlmCard" class="sh-card llm-card"></div>
-        <div class="insp-sec-title">Шаги поиска (Trace)</div>
-        <div id="inspectorTraceList" class="sh-muted trace-list"></div>
-        <div class="insp-sec-title">Документы в треде</div>
-        <div id="inspectorDocsList"></div>
-      </div>
-      <div id="inspectorFooter" class="drawer-foot sh-text-muted" style="font-size:0.7rem;"></div>
     </aside>
-  </div>
-</div>
 
-<dialog id="docModal" class="sh-dialog">
-  <div class="dlg-head">
-    <div class="grow">
-      <div class="row wrap" style="margin-bottom:0.25rem;">
-        <span id="docModalId" class="sh-badge font-mono"></span>
-        <span id="docModalCats" class="row wrap"></span>
+    <!-- Main Conversation Column -->
+    <section class="flex-1 min-w-0 flex flex-col min-h-0 relative">
+
+      <!-- Message Scroller (Conversation) -->
+      <div id="messageFeed"
+           @scroll="onFeedScroll($event)"
+           @click="handleMessageClick($event)"
+           class="flex-1 min-h-0 overflow-y-auto thin-scroll px-3.5 sm:px-6 lg:px-10 py-5 flex flex-col">
+
+        <!-- Clean Centered Empty State -->
+        <template x-if="messages.length === 0 && !isStreaming">
+          <div class="max-w-xl w-full mx-auto my-auto py-6 text-center space-y-4 fade-slide-in">
+            <div class="inline-flex items-center gap-2 sh-badge mx-auto">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+                <path d="M3 12a9 3 0 0 0 18 0"/>
+              </svg>
+              <span>SQLite FTS5 · LangGraph · Zero-Infra</span>
+            </div>
+
+            <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">
+              Спросите по базе знаний
+            </h2>
+
+            <p class="text-sm leading-relaxed sh-text-muted max-w-md mx-auto">
+              Многошаговый поиск с лемматизацией, защитой от опечаток и ответами строго по документам со ссылками <span class="sh-inline-code">[#id]</span>.
+            </p>
+
+            <!-- How New Chat works -->
+            <div class="max-w-md mx-auto p-3 rounded-xl sh-muted text-left text-xs leading-snug space-y-1">
+              <div class="font-medium flex items-center gap-1.5">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                <span>Как правильно вести диалог</span>
+              </div>
+              <p class="sh-text-muted">
+                <strong>Один диалог = одна тема.</strong> Задавайте уточнения по этому же вопросу здесь — агент помнит уже найденные документы. Для нового вопроса нажмите <strong>«+ Новый диалог»</strong>, иначе старый контекст будет мешать поиску.
+              </p>
+            </div>
+          </div>
+        </template>
+
+        <!-- Conversation Thread -->
+        <div x-show="messages.length > 0 || isStreaming" class="max-w-3xl w-full mx-auto space-y-5 pb-4">
+          <template x-for="msg in messages" :key="msg.id">
+            <div class="fade-slide-in">
+
+              <!-- User Message -->
+              <template x-if="msg.role === 'user'">
+                <div class="flex justify-end">
+                  <div class="max-w-[88%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-sm text-sm leading-relaxed border sh-border break-words"
+                       style="background-color: var(--secondary); color: var(--secondary-foreground);"
+                       x-text="msg.text"></div>
+                </div>
+              </template>
+
+              <!-- Assistant Message (AI Elements Composition) -->
+              <template x-if="msg.role === 'assistant'">
+                <div class="flex items-start gap-2.5 sm:gap-3">
+                  <!-- Assistant Avatar -->
+                  <div class="w-7 h-7 rounded-lg shrink-0 mt-0.5 flex items-center justify-center border sh-border font-mono text-[10px] font-semibold"
+                       style="background-color: var(--secondary); color: var(--foreground);">
+                    F5
+                  </div>
+
+                  <div class="flex-1 min-w-0 space-y-3">
+                    <!-- 1. Collapsible Chain of Thought -->
+                    <template x-if="msg.trace && msg.trace.length">
+                      <div class="rounded-xl border sh-border overflow-hidden"
+                           style="background-color: var(--card);">
+                        <button type="button"
+                                @click="msg.traceOpen = !msg.traceOpen"
+                                class="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-[var(--accent)]/60 transition-colors cursor-pointer">
+                          <span class="flex items-center gap-2 min-w-0">
+                            <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <circle cx="11" cy="11" r="8"/>
+                              <path d="m21 21-4.3-4.3"/>
+                            </svg>
+                            <span class="font-medium truncate" x-text="chainSummaryText(msg)"></span>
+                          </span>
+                          <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted transition-transform duration-150"
+                               :class="msg.traceOpen ? 'rotate-180' : ''"
+                               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6"/>
+                          </svg>
+                        </button>
+
+                        <div x-show="msg.traceOpen" class="border-t sh-border px-3 py-2.5 space-y-2.5">
+                          <template x-for="(ev, idx) in msg.trace" :key="idx">
+                            <div class="relative pl-5">
+                              <div x-show="idx < msg.trace.length - 1"
+                                   class="absolute left-[7px] top-4 bottom-[-10px] w-px"
+                                   style="background-color: var(--border-strong);"></div>
+                              <span class="absolute left-0 top-1 w-3.5 h-3.5 rounded-full border sh-border flex items-center justify-center"
+                                    style="background-color: var(--secondary);">
+                                <span class="w-1.5 h-1.5 rounded-full"
+                                      :class="ev.event === 'read_docs' ? 'bg-emerald-500' : ev.event === 'error' ? 'bg-rose-500' : 'bg-zinc-400'"></span>
+                              </span>
+
+                              <div class="space-y-1.5">
+                                <div class="flex items-center flex-wrap gap-1.5">
+                                  <span class="font-mono text-[11px] font-medium px-1.5 py-0.5 rounded sh-muted"
+                                        x-text="traceToolName(ev)"></span>
+                                  <span x-show="ev.step > 0"
+                                        class="font-mono text-[10px] sh-text-muted tabular-nums"
+                                        x-text="`шаг ${ev.step}/3`"></span>
+                                </div>
+                                <p class="text-xs leading-relaxed sh-text-muted" x-text="ev.detail"></p>
+
+                                <template x-if="ev.data && ev.data.queries && ev.data.queries.length">
+                                  <div class="flex flex-wrap gap-1">
+                                    <template x-for="q in ev.data.queries" :key="q">
+                                      <span class="px-2 py-0.5 rounded-md font-mono text-[11px] sh-muted"
+                                            x-text="q"></span>
+                                    </template>
+                                  </div>
+                                </template>
+
+                                <template x-if="ev.data && ev.data.doc_ids && ev.data.doc_ids.length">
+                                  <div class="flex flex-wrap gap-1">
+                                    <template x-for="did in ev.data.doc_ids" :key="did">
+                                      <button type="button"
+                                              @click="openDocument(did)"
+                                              class="sh-citation"
+                                              x-text="`#${did}`"></button>
+                                    </template>
+                                  </div>
+                                </template>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 2. Conflict Alert (if any) -->
+                    <template x-if="msg.conflictNote">
+                      <div class="p-3 rounded-xl border text-xs leading-relaxed flex items-start gap-2.5"
+                           style="background-color: var(--status-warning-bg); border-color: var(--status-warning-border);">
+                        <svg class="w-4 h-4 shrink-0 mt-0.5" style="color: var(--status-warning);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+                          <path d="M12 9v4M12 17h.01"/>
+                        </svg>
+                        <div class="space-y-0.5 min-w-0">
+                          <div class="font-semibold" style="color: var(--status-warning);">Обнаружено расхождение в документах</div>
+                          <div x-html="renderAnswer(msg.conflictNote)"></div>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 3. Answer Body with Inline Citations -->
+                    <div class="sh-answer-body break-words"
+                         x-html="renderAnswer(msg.text)"></div>
+
+                    <!-- 4. NOT_FOUND Tried Queries -->
+                    <template x-if="msg.status === 'NOT_FOUND' && msg.triedQueries && msg.triedQueries.length">
+                      <div class="p-3 rounded-xl sh-muted space-y-2">
+                        <div class="text-xs font-medium sh-text-muted">Проверенные запросы:</div>
+                        <div class="flex flex-wrap gap-1.5">
+                          <template x-for="tq in msg.triedQueries" :key="tq">
+                            <span class="px-2 py-0.5 rounded-md font-mono text-[11px] border sh-border"
+                                  style="background-color: var(--background);"
+                                  x-text="tq"></span>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 5. Collapsible Sources (AI Elements Sources) -->
+                    <template x-if="msg.citations && msg.citations.length">
+                      <div class="space-y-2">
+                        <button type="button"
+                                @click="msg.sourcesOpen = !msg.sourcesOpen"
+                                class="inline-flex items-center gap-1.5 text-xs font-medium sh-text-muted hover:text-[var(--foreground)] transition-colors cursor-pointer">
+                          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+                          </svg>
+                          <span x-text="`Использовано источников: ${msg.citations.length}`"></span>
+                          <svg class="w-3 h-3 transition-transform duration-150"
+                               :class="msg.sourcesOpen ? 'rotate-180' : ''"
+                               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6"/>
+                          </svg>
+                        </button>
+
+                        <div x-show="msg.sourcesOpen" class="flex flex-wrap gap-2">
+                          <template x-for="did in msg.citations" :key="did">
+                            <button type="button"
+                                    @click="openDocument(did)"
+                                    class="text-left px-2.5 py-1.5 rounded-lg sh-card hover:border-[var(--border-strong)] transition-colors cursor-pointer inline-flex items-center gap-2 max-w-full">
+                              <span class="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded sh-muted shrink-0"
+                                    x-text="`#${did}`"></span>
+                              <span class="text-xs truncate max-w-[200px] sm:max-w-[240px]"
+                                    x-text="getCachedDoc(did)?.title || `Документ #${did}`"></span>
+                            </button>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 6. MessageActions Toolbar & Status -->
+                    <div class="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                      <div class="flex items-center gap-1 flex-wrap">
+                        <button type="button"
+                                @click="copyMessage(msg)"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
+                                title="Копировать ответ">
+                          <svg x-show="!msg.copied" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
+                            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                          </svg>
+                          <svg x-show="msg.copied" class="w-3.5 h-3.5 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M20 6 9 17l-5-5"/>
+                          </svg>
+                          <span x-text="msg.copied ? 'Скопировано' : 'Копировать'"></span>
+                        </button>
+
+                        <button type="button"
+                                x-show="msg.userQuery"
+                                @click="retryMessage(msg)"
+                                :disabled="isStreaming"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
+                                title="Повторить запрос">
+                          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                            <path d="M3 3v5h5"/>
+                          </svg>
+                          <span>Повторить</span>
+                        </button>
+
+                        <button type="button"
+                                x-show="msg.trace && msg.trace.length"
+                                @click="inspectMessage(msg)"
+                                class="sh-btn sh-btn-ghost h-8 px-2"
+                                title="Показать трассировку в Инспекторе">
+                          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                            <circle cx="12" cy="12" r="3"/>
+                          </svg>
+                          <span>Трассировка</span>
+                        </button>
+                      </div>
+
+                      <div class="flex items-center gap-1.5">
+                        <span x-show="msg.status === 'ANSWER'" class="sh-badge sh-badge-success">
+                          Подтверждено по БЗ
+                        </span>
+                        <span x-show="msg.status === 'NOT_FOUND'" class="sh-badge sh-badge-error">
+                          NOT_FOUND
+                        </span>
+                        <span x-show="msg.status === 'ABORTED'" class="sh-badge sh-badge-warning">
+                          Остановлено
+                        </span>
+                        <span x-show="msg.fromCache" class="sh-badge">
+                          Из кэша
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Error Card -->
+              <template x-if="msg.role === 'error'">
+                <div class="p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3"
+                     style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);">
+                  <span x-text="msg.text"></span>
+                  <button type="button"
+                          x-show="msg.userQuery"
+                          @click="retryMessage(msg)"
+                          class="sh-btn sh-btn-outline h-8 px-2.5 shrink-0">
+                    Повторить
+                  </button>
+                </div>
+              </template>
+
+            </div>
+          </template>
+
+          <!-- Live Streaming Chain of Thought -->
+          <div x-show="isStreaming" class="flex items-start gap-2.5 sm:gap-3 fade-slide-in">
+            <div class="w-7 h-7 rounded-lg shrink-0 mt-0.5 flex items-center justify-center border sh-border font-mono text-[10px] font-semibold"
+                 style="background-color: var(--secondary); color: var(--foreground);">
+              F5
+            </div>
+
+            <div class="flex-1 min-w-0 rounded-xl border sh-border p-3 space-y-2.5"
+                 style="background-color: var(--card);">
+              <div class="flex items-center gap-2 text-xs font-medium">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                <span class="sh-shimmer" x-text="streamingStatusText"></span>
+              </div>
+
+              <div x-show="liveTrace.length > 0" class="border-t sh-border pt-2.5 space-y-2">
+                <template x-for="(ev, idx) in liveTrace" :key="idx">
+                  <div class="relative pl-5">
+                    <div x-show="idx < liveTrace.length - 1"
+                         class="absolute left-[7px] top-4 bottom-[-8px] w-px"
+                         style="background-color: var(--border-strong);"></div>
+                    <span class="absolute left-0 top-1 w-3.5 h-3.5 rounded-full border sh-border flex items-center justify-center"
+                          style="background-color: var(--secondary);">
+                      <span class="w-1.5 h-1.5 rounded-full"
+                            :class="idx === liveTrace.length - 1 ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'"></span>
+                    </span>
+                    <div class="flex items-center flex-wrap gap-1.5">
+                      <span class="font-mono text-[11px] font-medium px-1.5 py-0.5 rounded sh-muted"
+                            x-text="traceToolName(ev)"></span>
+                      <span class="text-xs sh-text-muted" x-text="ev.detail"></span>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      <h2 id="docModalTitle" style="margin:0;font-size:0.98rem;font-weight:600;"></h2>
-    </div>
-    <button id="btnCloseDoc" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" aria-label="Закрыть">✕</button>
-  </div>
-  <div id="docModalBody" class="dlg-body thin-scroll"></div>
-  <div class="dlg-foot">
-    <span id="docModalUpdated" class="sh-text-muted" style="font-size:0.72rem;"></span>
-    <div class="row">
-      <button id="btnEditDoc" type="button" class="sh-btn sh-btn-secondary sh-btn-sm" hidden>Редактировать</button>
-      <button id="btnCopyDoc" type="button" class="sh-btn sh-btn-primary sh-btn-sm">Копировать текст</button>
-    </div>
-  </div>
-</dialog>
 
-<dialog id="authModal" class="sh-dialog">
-  <div class="dlg-head">
-    <h2 style="margin:0;font-size:0.95rem;font-weight:600;">Код доступа к чату</h2>
-    <button id="btnCloseAuth" type="button" class="sh-btn sh-btn-ghost sh-btn-icon" aria-label="Закрыть">✕</button>
-  </div>
-  <form id="authForm" class="dlg-body">
-    <div class="field">
-      <label for="accessCodeInput" class="field-label">WEB_ACCESS_CODE (X-Access-Code)</label>
-      <input id="accessCodeInput" type="password" class="input" autocomplete="off" placeholder="Введите код доступа">
-    </div>
-    <div class="row" style="justify-content:flex-end;margin-top:0.85rem;">
-      <button id="btnCancelAuth" type="button" class="sh-btn sh-btn-ghost">Отмена</button>
-      <button type="submit" class="sh-btn sh-btn-primary">Сохранить</button>
-    </div>
-  </form>
-</dialog>
+      <!-- ConversationScrollButton (floating above prompt composer) -->
+      <div x-show="showScrollToBottom"
+           class="pointer-events-none absolute bottom-36 left-0 right-0 flex justify-center z-10 fade-slide-in">
+        <button type="button"
+                @click="scrollToBottom(true)"
+                class="pointer-events-auto h-9 w-9 rounded-full sh-card flex items-center justify-center hover:bg-[var(--accent)] transition-colors cursor-pointer"
+                title="Прокрутить вниз"
+                aria-label="Прокрутить вниз">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M19 12l-7 7-7-7"/>
+          </svg>
+        </button>
+      </div>
 
-<dialog id="kbModal" class="sh-dialog sh-dialog-wide"></dialog>
+      <!-- Prompt Input Dock -->
+      <div class="shrink-0 px-3.5 sm:px-6 lg:px-10 pt-2 sh-composer-dock">
+        <div class="max-w-3xl mx-auto space-y-2">
 
-<script src="/static/app.js?v=2" defer></script>
+          <!-- Topic Context Bar (replacing off-topic prompt suggestions) -->
+          <div x-show="messages.length > 0 && !isStreaming"
+               class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px]"
+               :style="userTurnCount() >= 3 ? 'background-color: var(--status-warning-bg); border-color: var(--status-warning-border);' : 'background-color: var(--muted); border-color: var(--border);'">
+            <span class="min-w-0 truncate"
+                  :style="userTurnCount() >= 3 ? 'color: var(--status-warning);' : 'color: var(--muted-foreground);'">
+              <template x-if="userTurnCount() < 3">
+                <span>Уточняйте по текущей теме · для нового вопроса начните новый диалог</span>
+              </template>
+              <template x-if="userTurnCount() >= 3">
+                <span>В диалоге уже несколько вопросов — для новой темы лучше начать чистый чат</span>
+              </template>
+            </span>
+            <button type="button"
+                    @click="newQuestion()"
+                    class="sh-btn sh-btn-outline h-6 px-2 text-[11px] shrink-0">
+              + Новая тема
+            </button>
+          </div>
+
+          <form @submit.prevent="sendMessage()">
+            <div class="sh-composer p-2.5 space-y-2">
+              <label class="sr-only" for="promptInput">Введите вопрос</label>
+              <textarea id="promptInput"
+                        x-model="draft"
+                        @keydown.enter.prevent="if (!$event.shiftKey) sendMessage()"
+                        @input="autoGrow($event.target)"
+                        rows="1"
+                        placeholder="Введите вопрос по базе знаний..."
+                        class="w-full bg-transparent px-1.5 py-1 text-base sm:text-sm leading-6 sm:leading-5 resize-none overflow-y-auto thin-scroll max-h-40 focus:outline-none placeholder:text-[var(--muted-foreground)]"
+                        :disabled="isStreaming"></textarea>
+
+              <!-- Bottom PromptInput Toolbar -->
+              <div class="flex items-center justify-between gap-2 pt-1.5 border-t sh-border">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <!-- Profile Selector inside PromptInput -->
+                  <div class="inline-flex items-center gap-1.5 px-2 h-8 rounded-lg sh-muted min-w-0 max-w-[165px] sm:max-w-none">
+                    <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                      <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+                    </svg>
+                    <label class="sr-only" for="profileSelect">Профиль базы знаний</label>
+                    <select id="profileSelect"
+                            x-model="selectedProfile"
+                            @change="onProfileChange()"
+                            class="bg-transparent text-xs font-medium focus:outline-none cursor-pointer truncate pr-1">
+                      <template x-if="profiles.length === 0">
+                        <option value="support">support (нет БД)</option>
+                      </template>
+                      <template x-for="p in profiles" :key="p.id">
+                        <option :value="p.id" x-text="`${p.id} (${p.doc_count})`"></option>
+                      </template>
+                    </select>
+                  </div>
+
+                  <!-- Upload / Manage KB Button -->
+                  <button type="button"
+                          x-show="webUploadEnabled"
+                          @click="openKbModal('files')"
+                          class="sh-btn sh-btn-ghost h-8 w-8 shrink-0"
+                          title="Загрузить файлы и настроить SKILL.md"
+                          aria-label="Управление базой знаний">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="17 8 12 3 7 8"/>
+                      <line x1="12" x2="12" y1="3" y2="15"/>
+                    </svg>
+                  </button>
+
+                  <!-- Context Pill (AI Elements Context) -->
+                  <button type="button"
+                          @click="inspectorOpen = true"
+                          class="sh-btn sh-btn-ghost h-8 px-2 font-mono text-[11px] tabular-nums shrink-0"
+                          title="Открыть кэш loaded_docs и метрики">
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                          :class="loadedDocIds.length > 0 ? 'bg-emerald-500' : 'bg-zinc-500'"></span>
+                    <span class="hidden sm:inline" x-text="`Контекст: ${loadedDocIds.length} док.`"></span>
+                    <span class="sm:hidden" x-text="`${loadedDocIds.length} док.`"></span>
+                    <span x-show="lastMetrics.tokens > 0"
+                          class="hidden md:inline sh-text-muted"
+                          x-text="`· ${lastMetrics.tokens} tok`"></span>
+                  </button>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="hidden md:inline text-[11px] sh-text-muted">
+                    Enter — отправить
+                  </span>
+
+                  <!-- Stop button while streaming -->
+                  <button x-show="isStreaming"
+                          type="button"
+                          @click="stopStreaming()"
+                          class="h-9 w-9 rounded-lg sh-btn sh-btn-secondary"
+                          title="Остановить поиск"
+                          aria-label="Остановить поиск">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="2"/>
+                    </svg>
+                  </button>
+
+                  <!-- Submit button -->
+                  <button x-show="!isStreaming"
+                          type="submit"
+                          :disabled="!draft.trim()"
+                          class="h-9 w-9 rounded-lg sh-btn sh-btn-primary"
+                          title="Отправить"
+                          aria-label="Отправить">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m5 12 7-7 7 7"/>
+                      <path d="M12 19V5"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+
+          <!-- Compact Footer with Documentation & GitHub Repository Links -->
+          <footer class="flex items-center justify-between gap-2 px-1 pt-0.5 text-[11px] sh-text-muted">
+            <span class="truncate">
+              <span class="hidden sm:inline">FTS5 Agentic · Zero-Infra Knowledge Base</span>
+              <span class="sm:hidden">FTS5 Agentic</span>
+            </span>
+            <div class="flex items-center gap-2 shrink-0">
+              <a href="/docs/"
+                 class="hover:text-[var(--foreground)] transition-colors">
+                Документация
+              </a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/laser54/fts5-agentic-search"
+                 target="_blank"
+                 rel="noopener noreferrer"
+                 class="inline-flex items-center gap-1 hover:text-[var(--foreground)] transition-colors"
+                 title="Открыть исходный код на GitHub">
+                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.91c.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14 0 1.54-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+                </svg>
+                <span>GitHub</span>
+              </a>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mobile Drawer Backdrop -->
+    <div x-show="inspectorOpen"
+         @click="inspectorOpen = false"
+         class="xl:hidden fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px]"></div>
+
+    <!-- Collapsible Inspector Sidebar / Drawer (Trace + Telemetry + Context) -->
+    <aside x-show="inspectorOpen"
+           class="sh-drawer fixed xl:static inset-y-0 right-0 z-40 w-[min(360px,90vw)] sm:w-[380px] shrink-0 border-l sh-border flex flex-col min-h-0"
+           style="background-color: var(--card);">
+
+      <!-- Inspector Header & Telemetry -->
+      <div class="shrink-0 p-4 border-b sh-border space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold tracking-tight">Search Trace & Контекст</span>
+            <span x-show="inspectedMetrics().fromCache" class="sh-badge sh-badge-success">
+              Cache Hit
+            </span>
+          </div>
+          <button type="button"
+                  @click="inspectorOpen = false"
+                  class="sh-btn sh-btn-ghost h-8 w-8"
+                  aria-label="Закрыть инспектор">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <div class="p-2.5 rounded-lg sh-muted">
+            <div class="text-[11px] sh-text-muted">Шаги</div>
+            <div class="text-sm font-mono font-semibold tabular-nums mt-0.5"
+                 x-text="`${inspectedMetrics().stepCount} / 3`"></div>
+          </div>
+          <div class="p-2.5 rounded-lg sh-muted">
+            <div class="text-[11px] sh-text-muted">Время</div>
+            <div class="text-sm font-mono font-semibold tabular-nums mt-0.5"
+                 x-text="inspectedMetrics().latencyMs ? `${Math.round(inspectedMetrics().latencyMs)} ms` : '—'"></div>
+          </div>
+          <div class="p-2.5 rounded-lg sh-muted">
+            <div class="text-[11px] sh-text-muted">Токены</div>
+            <div class="text-sm font-mono font-semibold tabular-nums mt-0.5"
+                 x-text="inspectedMetrics().tokens ? inspectedMetrics().tokens : '—'"></div>
+          </div>
+        </div>
+
+        <!-- Active LLM Model & Health Card -->
+        <div class="p-2.5 rounded-lg sh-muted flex items-center justify-between gap-2">
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :class="[llmChecking ? 'animate-pulse' : '', llmDotClass()]"></span>
+              <span class="font-mono text-[11px] font-medium truncate"
+                    x-text="llmStatus.model || 'LLM не задана'"></span>
+            </div>
+            <div class="text-[11px] sh-text-muted truncate"
+                 x-text="`${llmStatusLabel()}${llmStatus.provider ? ' · ' + llmStatus.provider : ''}`"
+                 :title="llmStatus.detail"></div>
+          </div>
+          <button type="button"
+                  @click="checkLlmStatus(true)"
+                  :disabled="llmChecking"
+                  class="sh-btn sh-btn-ghost h-7 w-7 shrink-0"
+                  title="Проверить доступность LLM сейчас"
+                  aria-label="Проверить доступность LLM">
+            <svg class="w-3.5 h-3.5" :class="llmChecking ? 'animate-spin' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Detailed Trace Timeline -->
+      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 space-y-3">
+        <template x-if="inspectedTrace().length === 0">
+          <div class="p-4 rounded-xl border border-dashed sh-border text-xs leading-relaxed sh-text-muted">
+            После отправки запроса здесь появится подробная трассировка графа LangGraph: загрузка <span class="sh-inline-code">SKILL.md</span>, переписывание запроса, вызовы <span class="sh-inline-code">search_fts5</span> и <span class="sh-inline-code">get_documents</span>.
+          </div>
+        </template>
+
+        <template x-for="(ev, idx) in inspectedTrace()" :key="idx">
+          <div class="relative pl-5 pb-1 fade-slide-in">
+            <div x-show="idx < inspectedTrace().length - 1"
+                 class="absolute left-[7px] top-4 bottom-[-8px] w-px"
+                 style="background-color: var(--border-strong);"></div>
+            <span class="absolute left-0 top-1.5 w-3.5 h-3.5 rounded-full border sh-border flex items-center justify-center"
+                  style="background-color: var(--secondary);">
+              <span class="w-1.5 h-1.5 rounded-full"
+                    :class="isStreaming && idx === inspectedTrace().length - 1 ? 'bg-amber-400 animate-pulse' : ev.event === 'read_docs' ? 'bg-emerald-500' : 'bg-zinc-400'"></span>
+            </span>
+
+            <div class="p-3 rounded-xl sh-muted space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-[11px] font-semibold" x-text="traceToolName(ev)"></span>
+                <span x-show="ev.step > 0"
+                      class="text-[10px] font-mono px-1.5 py-0.5 rounded border sh-border sh-text-muted tabular-nums"
+                      style="background-color: var(--background);"
+                      x-text="`Шаг ${ev.step}/3`"></span>
+              </div>
+              <p class="text-xs leading-relaxed sh-text-muted" x-text="ev.detail"></p>
+
+              <template x-if="ev.data && ev.data.queries && ev.data.queries.length">
+                <div class="flex flex-wrap gap-1">
+                  <template x-for="q in ev.data.queries" :key="q">
+                    <span class="px-2 py-0.5 rounded-md font-mono text-[11px] border sh-border"
+                          style="background-color: var(--background);"
+                          x-text="q"></span>
+                  </template>
+                </div>
+              </template>
+
+              <template x-if="ev.data && ev.data.doc_ids && ev.data.doc_ids.length">
+                <div class="flex flex-wrap gap-1">
+                  <template x-for="did in ev.data.doc_ids" :key="did">
+                    <button type="button"
+                            @click="openDocument(did)"
+                            class="sh-citation"
+                            x-text="`#${did}`"></button>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <!-- Loaded Docs Rail (Thread Context) -->
+      <div class="shrink-0 border-t sh-border p-4 space-y-2.5"
+           style="background-color: var(--background); padding-bottom: max(1rem, env(safe-area-inset-bottom));">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider sh-text-muted">
+            loaded_docs треда
+          </span>
+          <span class="font-mono text-[11px] sh-text-muted tabular-nums"
+                x-text="`${loadedDocIds.length} док.`"></span>
+        </div>
+
+        <template x-if="loadedDocIds.length === 0">
+          <p class="text-xs sh-text-muted">Документы ещё не загружены в память диалога.</p>
+        </template>
+
+        <div x-show="loadedDocIds.length > 0" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto thin-scroll">
+          <template x-for="did in loadedDocIds" :key="did">
+            <button type="button"
+                    @click="openDocument(did)"
+                    class="sh-citation"
+                    :title="getCachedDoc(did)?.title || `Открыть документ #${did}`"
+                    x-text="`#${did}`"></button>
+          </template>
+        </div>
+
+        <div class="pt-1 flex items-center justify-between text-[11px] font-mono sh-text-muted">
+          <span x-text="`thread: ${threadId.slice(0, 8)}`"></span>
+          <span x-text="selectedProfile"></span>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Native Document Inspector Dialog -->
+  <dialog id="docModal"
+          class="sh-dialog"
+          @click="if ($event.target === $el) $el.close()">
+    <div class="flex flex-col max-h-[85vh]">
+      <div class="shrink-0 px-4 sm:px-5 py-4 border-b sh-border flex items-start justify-between gap-4">
+        <div class="min-w-0 space-y-1">
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-xs font-semibold px-2 py-0.5 rounded-md sh-muted"
+                  x-text="activeDoc ? `#${activeDoc.id}` : 'Загрузка...'"></span>
+            <span x-show="activeDoc"
+                  class="sh-badge"
+                  x-text="activeDoc?.category"></span>
+          </div>
+          <h3 class="text-base font-semibold leading-snug"
+              x-text="activeDoc ? activeDoc.title : 'Загрузка документа...'"></h3>
+        </div>
+        <button type="button"
+                @click="closeDocModal()"
+                class="sh-btn sh-btn-ghost h-8 w-8 shrink-0"
+                aria-label="Закрыть">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 sm:p-5 space-y-4">
+        <template x-if="docLoading">
+          <p class="text-xs sh-text-muted">Загружаю полный текст документа...</p>
+        </template>
+        <template x-if="docError">
+          <p class="text-xs" style="color: var(--status-error);" x-text="docError"></p>
+        </template>
+        <template x-if="activeDoc && !docLoading">
+          <div class="space-y-4">
+            <div x-show="activeDoc.tags" class="flex items-center flex-wrap gap-1.5 text-xs sh-text-muted">
+              <span>Теги:</span>
+              <span class="font-mono px-2 py-0.5 rounded sh-muted" x-text="activeDoc.tags"></span>
+            </div>
+            <div class="p-4 rounded-xl sh-muted text-sm leading-relaxed whitespace-pre-wrap"
+                 x-text="activeDoc.body"></div>
+          </div>
+        </template>
+      </div>
+
+      <div class="shrink-0 px-4 sm:px-5 py-3 border-t sh-border flex items-center justify-between gap-2 text-xs">
+        <span class="sh-text-muted font-mono text-[11px] truncate"
+              x-text="activeDoc ? `Обновлено: ${activeDoc.updated_at}` : ''"></span>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button"
+                  x-show="activeDoc && webUploadEnabled"
+                  @click="openEditDocumentFromModal(activeDoc.id)"
+                  class="sh-btn sh-btn-secondary h-8 px-3">
+            Редактировать
+          </button>
+          <button type="button"
+                  x-show="activeDoc"
+                  @click="copyDocBody()"
+                  class="sh-btn sh-btn-outline h-8 px-3">
+            <span x-text="copiedDoc ? 'Скопировано' : 'Копировать текст'"></span>
+          </button>
+          <button type="button"
+                  @click="closeDocModal()"
+                  class="sh-btn sh-btn-primary h-8 px-3">
+            Закрыть
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Access Code Dialog -->
+  <dialog id="authModal"
+          class="sh-dialog"
+          style="max-width: 420px;"
+          @click="if ($event.target === $el) $el.close()">
+    <form @submit.prevent="saveAccessCode()" class="p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold">Код доступа к демо-витрине</h3>
+        <button type="button" @click="closeAuthModal()" class="sh-btn sh-btn-ghost h-8 w-8" aria-label="Закрыть">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <p class="text-xs leading-relaxed sh-text-muted">
+        На этом сервере задан <span class="sh-inline-code">WEB_ACCESS_CODE</span> для защиты баланса LLM. Введите код доступа (сохраняется локально в браузере).
+      </p>
+      <input type="password"
+             x-model="accessCodeDraft"
+             placeholder="Введите X-Access-Code"
+             class="w-full h-10 px-3 rounded-lg text-base sm:text-sm sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+      <div class="flex justify-end gap-2">
+        <button type="button"
+                @click="closeAuthModal()"
+                class="sh-btn sh-btn-outline h-9 px-3">Отмена</button>
+        <button type="submit"
+                class="sh-btn sh-btn-primary h-9 px-4">
+          Сохранить
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Knowledge Base & SKILL.md Manager Dialog (Admin Protected) -->
+  <dialog id="kbModal"
+          class="sh-dialog"
+          :class="kbTab === 'records' ? 'sh-dialog-wide' : ''"
+          @click="if ($event.target === $el) $el.close()">
+    <div class="flex flex-col max-h-[90dvh]">
+      <!-- Modal Header -->
+      <div class="shrink-0 px-4 sm:px-5 py-3.5 border-b sh-border flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-lg sh-muted flex items-center justify-center shrink-0">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M3 5v14a9 3 0 0 0 18 0V5"/>
+              <path d="M3 12a9 3 0 0 0 18 0"/>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold truncate">Управление базой знаний</h3>
+            <p class="text-[11px] sh-text-muted truncate">
+              Импорт файлов (XLSX, CSV, PDF, DOCX, MD, TXT) и настройка SKILL.md
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span x-show="adminAuthRequired && adminUnlocked"
+                class="hidden sm:inline-flex sh-badge sh-badge-success">
+            Доступ открыт
+          </span>
+          <span x-show="!adminAuthRequired"
+                class="hidden sm:inline-flex sh-badge sh-badge-warning"
+                title="ADMIN_ACCESS_CODE не задан — загрузка открыта без пароля">
+            Локальный режим
+          </span>
+          <button type="button"
+                  x-show="adminAuthRequired && adminUnlocked"
+                  @click="logoutAdmin()"
+                  class="sh-btn sh-btn-ghost h-8 px-2.5 text-xs"
+                  title="Заблокировать доступ администратора">
+            Выйти
+          </button>
+          <button type="button"
+                  @click="closeKbModal()"
+                  class="sh-btn sh-btn-ghost h-8 w-8"
+                  aria-label="Закрыть">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Admin Password Gate (shown when ADMIN_ACCESS_CODE is set and not unlocked) -->
+      <template x-if="adminAuthRequired && !adminUnlocked">
+        <form @submit.prevent="submitAdminLogin()" class="p-5 sm:p-6 space-y-4">
+          <div class="p-4 rounded-xl sh-muted space-y-2">
+            <div class="flex items-center gap-2 text-xs font-semibold">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+              <span>Требуется пароль администратора</span>
+            </div>
+            <p class="text-xs leading-relaxed sh-text-muted">
+              Загрузка файлов, удаление источников и ИИ-генерация <span class="sh-inline-code">SKILL.md</span> защищены паролем. Пароль хранится только в текущей вкладке браузера и сбрасывается после её закрытия.
+            </p>
+          </div>
+
+          <div class="space-y-2">
+            <label class="sr-only" for="adminCodeInput">Пароль администратора</label>
+            <div class="relative flex items-center">
+              <input id="adminCodeInput"
+                     :type="showAdminCode ? 'text' : 'password'"
+                     autocomplete="current-password"
+                     x-model="adminCodeDraft"
+                     placeholder="Введите пароль загрузки (ADMIN_ACCESS_CODE)"
+                     class="w-full h-10 pl-3 pr-10 rounded-lg text-base sm:text-sm sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+              <button type="button"
+                      @click="showAdminCode = !showAdminCode"
+                      class="absolute right-1.5 sh-btn sh-btn-ghost h-8 w-8"
+                      :title="showAdminCode ? 'Скрыть пароль' : 'Показать пароль'"
+                      aria-label="Показать или скрыть пароль">
+                <svg x-show="!showAdminCode" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg x-show="showAdminCode" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                  <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                  <line x1="2" x2="22" y1="2" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            <p x-show="adminAuthError"
+               class="text-xs"
+               style="color: var(--status-error);"
+               x-text="adminAuthError"></p>
+          </div>
+
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="closeKbModal()" class="sh-btn sh-btn-outline h-9 px-3">
+              Отмена
+            </button>
+            <button type="submit"
+                    :disabled="adminVerifying"
+                    class="sh-btn sh-btn-primary h-9 px-4">
+              <span x-text="adminVerifying ? 'Проверка...' : 'Войти'"></span>
+            </button>
+          </div>
+        </form>
+      </template>
+
+      <!-- Unlocked Admin Workspace -->
+      <template x-if="!adminAuthRequired || adminUnlocked">
+        <div class="flex-1 min-h-0 flex flex-col">
+
+          <!-- Profile Picker + Section Tabs -->
+          <div class="shrink-0 px-4 sm:px-5 py-3 border-b sh-border flex flex-wrap items-center justify-between gap-2.5"
+               style="background-color: var(--card);">
+            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+              <span class="text-xs sh-text-muted">Профиль:</span>
+
+              <template x-if="!kbNewProfileMode">
+                <div class="flex items-center gap-1.5">
+                  <select x-model="kbProfile"
+                          @change="onKbProfileChange()"
+                          class="h-8 px-2.5 rounded-lg text-xs font-medium sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                    <template x-for="p in profiles" :key="p.id">
+                      <option :value="p.id" x-text="`${p.id} (${p.doc_count})`"></option>
+                    </template>
+                    <template x-if="!profiles.some(p => p.id === kbProfile)">
+                      <option :value="kbProfile" x-text="`${kbProfile} (новый)`"></option>
+                    </template>
+                  </select>
+                  <button type="button"
+                          @click="startNewKbProfile()"
+                          class="sh-btn sh-btn-outline h-8 px-2.5">
+                    + Новый
+                  </button>
+                </div>
+              </template>
+
+              <template x-if="kbNewProfileMode">
+                <div class="flex items-center gap-1.5">
+                  <input type="text"
+                         x-model="kbNewProfileInput"
+                         @keydown.enter.prevent="confirmNewKbProfile()"
+                         placeholder="например: hr-docs"
+                         class="h-8 w-36 px-2.5 rounded-lg text-xs font-mono sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                  <button type="button" @click="confirmNewKbProfile()" class="sh-btn sh-btn-primary h-8 px-2.5">
+                    ОК
+                  </button>
+                  <button type="button" @click="kbNewProfileMode = false" class="sh-btn sh-btn-ghost h-8 px-2">
+                    Отмена
+                  </button>
+                </div>
+              </template>
+            </div>
+
+            <!-- Segmented Tabs -->
+            <div class="inline-flex items-center p-0.5 rounded-lg sh-muted">
+              <button type="button"
+                      @click="kbTab = 'files'"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'files' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Файлы и источники
+              </button>
+              <button type="button"
+                      @click="kbTab = 'records'; loadKbDocuments(true)"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'records' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Записи БД
+              </button>
+              <button type="button"
+                      @click="kbTab = 'skill'"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'skill' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Скилл (SKILL.md)
+              </button>
+            </div>
+          </div>
+
+          <!-- Scrollable Tab Body -->
+          <div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-4 sm:p-5 space-y-5">
+
+            <!-- TAB 1: Files & Sources -->
+            <div x-show="kbTab === 'files'" class="space-y-4">
+              <!-- Drag & Drop Zone -->
+              <label for="kbFileInput"
+                     @dragover.prevent="kbDragOver = true"
+                     @dragleave.prevent="kbDragOver = false"
+                     @drop.prevent="handleKbDrop($event)"
+                     class="sh-dropzone block p-5 sm:p-6 text-center cursor-pointer"
+                     :class="kbDragOver ? 'sh-dropzone-active' : ''">
+                <input id="kbFileInput"
+                       type="file"
+                       multiple
+                       accept=".xlsx,.xlsm,.csv,.pdf,.docx,.md,.txt,.jsonl"
+                       @change="handleKbFileInput($event)"
+                       class="sr-only" />
+                <div class="mx-auto w-10 h-10 rounded-xl sh-card flex items-center justify-center mb-2.5">
+                  <svg class="w-5 h-5 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" x2="12" y1="3" y2="15"/>
+                  </svg>
+                </div>
+                <div class="text-xs sm:text-sm font-medium">
+                  Перетащите 1 или несколько файлов сюда, или нажмите для выбора
+                </div>
+                <p class="text-[11px] sh-text-muted mt-1">
+                  Поддержка: <span class="font-mono">.xlsx .csv .pdf .docx .md .txt .jsonl</span> · до <span class="font-mono" x-text="`${maxUploadMb} МБ`"></span> на файл
+                </p>
+              </label>
+
+              <!-- Selected Queue -->
+              <template x-if="kbSelectedFiles.length > 0">
+                <div class="p-3 rounded-xl sh-card space-y-2">
+                  <div class="flex items-center justify-between text-xs">
+                    <span class="font-medium" x-text="`Выбрано файлов: ${kbSelectedFiles.length}`"></span>
+                    <button type="button" @click="kbSelectedFiles = []" class="sh-btn sh-btn-ghost h-6 px-2 text-[11px]">
+                      Очистить
+                    </button>
+                  </div>
+                  <div class="space-y-1.5 max-h-36 overflow-y-auto thin-scroll">
+                    <template x-for="(file, idx) in kbSelectedFiles" :key="`${file.name}-${idx}`">
+                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg sh-muted text-xs">
+                        <span class="truncate font-mono text-[11px]" x-text="file.name"></span>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span class="font-mono text-[10px] sh-text-muted tabular-nums" x-text="formatBytes(file.size)"></span>
+                          <button type="button" @click="removeKbFile(idx)" class="sh-btn sh-btn-ghost h-6 w-6" aria-label="Убрать файл">
+                            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M18 6 6 18M6 6l12 12"/>
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Upload Options -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="space-y-1">
+                  <label class="block text-[11px] font-medium sh-text-muted" for="kbDefaultCat">
+                    Категория по умолчанию (для PDF/DOCX/MD/TXT)
+                  </label>
+                  <input id="kbDefaultCat"
+                         type="text"
+                         x-model="kbDefaultCategory"
+                         placeholder="Если пусто — из имени файла"
+                         class="w-full h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                </div>
+
+                <label class="flex items-center gap-2.5 p-2.5 rounded-lg sh-muted cursor-pointer self-end h-9">
+                  <input type="checkbox" x-model="kbOverwrite" class="rounded accent-zinc-500" />
+                  <span class="text-xs">Перезаписать профиль с нуля</span>
+                </label>
+              </div>
+
+              <p x-show="kbUploadError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="kbUploadError"></p>
+
+              <!-- Upload Action Row -->
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11px] sh-text-muted">
+                  Повторная загрузка файла обновляет только его документы, не затирая остальные файлы.
+                </span>
+                <button type="button"
+                        @click="uploadKbFiles()"
+                        :disabled="kbUploading || kbSelectedFiles.length === 0"
+                        class="sh-btn sh-btn-primary h-9 px-4 shrink-0">
+                  <span x-text="kbUploading ? 'Индексация...' : 'Загрузить и проиндексировать'"></span>
+                </button>
+              </div>
+
+              <!-- Import Results -->
+              <template x-if="kbImportResults">
+                <div class="p-3.5 rounded-xl border space-y-2.5"
+                     style="background-color: var(--status-success-bg); border-color: var(--status-success-border);">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-xs font-semibold" style="color: var(--status-success);"
+                          x-text="`Готово! Всего в профиле «${kbImportResults.profile}»: ${kbImportResults.total_in_db} док.`"></span>
+                    <button type="button"
+                            @click="kbTab = 'skill'; loadProfileSkill()"
+                            class="sh-btn sh-btn-outline h-7 px-2.5 text-[11px]">
+                      Настроить SKILL.md с ИИ →
+                    </button>
+                  </div>
+                  <div class="space-y-1.5">
+                    <template x-for="(rep, rIdx) in kbImportResults.files" :key="rIdx">
+                      <div class="p-2 rounded-lg text-xs sh-card space-y-1">
+                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                          <span class="font-mono text-[11px] font-medium truncate" x-text="rep.source"></span>
+                          <span class="font-mono text-[11px] sh-text-muted tabular-nums"
+                                x-text="`+${rep.inserted} / обн. ${rep.updated} / проп. ${rep.skipped_empty}`"></span>
+                        </div>
+                        <template x-if="rep.errors && rep.errors.length">
+                          <div class="text-[11px]" style="color: var(--status-warning);"
+                               x-text="`Замечания (${rep.errors.length}): ${rep.errors.slice(0, 2).join('; ')}`"></div>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Existing Source Files in Profile -->
+              <div class="pt-2 border-t sh-border space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold">Источники в профиле</span>
+                  <span class="font-mono text-[11px] sh-text-muted tabular-nums"
+                        x-text="kbSourcesLoading ? 'Загрузка...' : `${kbSources.length} файл.`"></span>
+                </div>
+
+                <template x-if="!kbSourcesLoading && kbSources.length === 0">
+                  <p class="text-xs sh-text-muted">В этом профиле пока нет загруженных файлов.</p>
+                </template>
+
+                <div x-show="kbSources.length > 0" class="space-y-1.5 max-h-44 overflow-y-auto thin-scroll">
+                  <template x-for="src in kbSources" :key="src.source_file">
+                    <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg sh-muted text-xs">
+                      <div class="min-w-0">
+                        <div class="font-mono text-[11px] font-medium truncate" x-text="src.source_file"></div>
+                        <div class="text-[11px] sh-text-muted truncate"
+                             x-text="`${src.doc_count} док. · ${src.categories.slice(0, 3).join(', ')}${src.categories.length > 3 ? '…' : ''}`"></div>
+                      </div>
+                      <button type="button"
+                              @click="removeKbSource(src.source_file)"
+                              class="sh-btn h-7 px-2 shrink-0 text-[11px]"
+                              :class="kbDeleteConfirm === src.source_file ? 'sh-badge-error' : 'sh-btn-ghost'"
+                              x-text="kbDeleteConfirm === src.source_file ? 'Удалить?' : 'Удалить'"></button>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 2: DB Records Editor -->
+            <div x-show="kbTab === 'records'" class="space-y-3.5">
+              <!-- Search & Category Filter Bar -->
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="text"
+                       x-model="kbDocsQuery"
+                       @input="searchKbDocumentsDebounced()"
+                       placeholder="Поиск по #id, вопросу, тексту или тегу..."
+                       class="flex-1 min-w-[180px] h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                <select x-model="kbDocsCategory"
+                        @change="loadKbDocuments(true)"
+                        class="h-9 max-w-[220px] px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                  <option value="">Все категории</option>
+                  <template x-for="cat in kbDocsCategories" :key="cat">
+                    <option :value="cat" x-text="cat"></option>
+                  </template>
+                </select>
+                <button type="button"
+                        @click="startNewKbDoc()"
+                        class="sh-btn sh-btn-primary h-9 px-3 shrink-0">
+                  + Новая запись
+                </button>
+              </div>
+
+              <p x-show="kbDocsError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="kbDocsError"></p>
+
+              <!-- Master-Detail Records Workspace -->
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <!-- Records List -->
+                <div class="lg:col-span-5 space-y-2"
+                     :class="kbDocEditorOpen ? 'hidden lg:block' : 'block'">
+                  <div class="flex items-center justify-between text-[11px] sh-text-muted px-0.5">
+                    <span x-text="kbDocsLoading ? 'Загрузка...' : `Найдено: ${kbDocsTotal}`"></span>
+                    <div x-show="kbDocsTotal > kbDocsLimit" class="flex items-center gap-1 font-mono">
+                      <button type="button"
+                              @click="kbDocsOffset = Math.max(0, kbDocsOffset - kbDocsLimit); loadKbDocuments(false)"
+                              :disabled="kbDocsOffset === 0 || kbDocsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">←</button>
+                      <span class="tabular-nums"
+                            x-text="`${kbDocsOffset + 1}–${Math.min(kbDocsOffset + kbDocsLimit, kbDocsTotal)}`"></span>
+                      <button type="button"
+                              @click="kbDocsOffset = kbDocsOffset + kbDocsLimit; loadKbDocuments(false)"
+                              :disabled="kbDocsOffset + kbDocsLimit >= kbDocsTotal || kbDocsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">→</button>
+                    </div>
+                  </div>
+
+                  <template x-if="!kbDocsLoading && kbDocs.length === 0">
+                    <div class="p-4 rounded-xl border border-dashed sh-border text-xs sh-text-muted text-center">
+                      Записей по фильтру не найдено. Нажмите «+ Новая запись» или сбросьте поиск.
+                    </div>
+                  </template>
+
+                  <div class="space-y-1.5 max-h-[52dvh] overflow-y-auto thin-scroll pr-0.5">
+                    <template x-for="doc in kbDocs" :key="doc.id">
+                      <button type="button"
+                              @click="selectKbDoc(doc, true)"
+                              class="w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1"
+                              :style="kbDocForm.id === doc.id ? 'background-color: var(--accent); border-color: var(--border-strong);' : 'background-color: var(--muted); border-color: var(--border);'">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-mono text-[11px] font-semibold" x-text="`#${doc.id}`"></span>
+                          <span class="text-[10px] sh-text-muted truncate max-w-[180px]" x-text="doc.category"></span>
+                        </div>
+                        <div class="text-xs font-medium line-clamp-2" x-text="doc.title"></div>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+
+                <!-- Record Editor Form -->
+                <div class="lg:col-span-7 p-3.5 rounded-xl sh-card space-y-3"
+                     :class="kbDocEditorOpen ? 'block' : 'hidden lg:block'">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="flex items-center gap-2">
+                      <div class="lg:hidden">
+                        <button type="button"
+                                @click="kbDocEditorOpen = false"
+                                class="sh-btn sh-btn-outline h-7 px-2 text-[11px]">
+                          ← Список
+                        </button>
+                      </div>
+                      <span class="text-xs font-semibold"
+                            x-text="kbDocForm.id !== null ? `Запись #${kbDocForm.id}` : 'Новая запись в базе'"></span>
+                    </div>
+                    <span x-show="kbDocForm.updated_at"
+                          class="font-mono text-[10px] sh-text-muted"
+                          x-text="kbDocForm.updated_at"></span>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label class="block text-[11px] font-medium sh-text-muted" for="kbDocTitle">
+                      Заголовок / вопрос (title)
+                    </label>
+                    <input id="kbDocTitle"
+                           type="text"
+                           x-model="kbDocForm.title"
+                           placeholder="Например: Как удалить проект документа (РКПД)?"
+                           class="w-full h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium sh-text-muted" for="kbDocCategories">
+                        Категории (каждая с новой строки или через запятую)
+                      </label>
+                      <textarea id="kbDocCategories"
+                                x-model="kbDocForm.categoriesText"
+                                rows="2"
+                                placeholder="Работа с РКПД"
+                                class="w-full p-2 rounded-lg text-xs sh-muted resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+                      <div x-show="kbDocsCategories.length > 0" class="flex flex-wrap gap-1 max-h-14 overflow-y-auto thin-scroll">
+                        <template x-for="cat in kbDocsCategories.slice(0, 12)" :key="cat">
+                          <button type="button"
+                                  @click="addCategoryChipToForm(cat)"
+                                  class="px-1.5 py-0.5 rounded text-[10px] border sh-border sh-text-muted hover:text-[var(--foreground)] cursor-pointer"
+                                  x-text="`+ ${cat}`"></button>
+                        </template>
+                      </div>
+                    </div>
+
+                    <div class="space-y-2">
+                      <div class="space-y-1">
+                        <label class="block text-[11px] font-medium sh-text-muted" for="kbDocTags">
+                          Теги / ключевые слова (tags)
+                        </label>
+                        <input id="kbDocTags"
+                               type="text"
+                               x-model="kbDocForm.tags"
+                               placeholder="РКПД, удаление, визы"
+                               class="w-full h-8 px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                      </div>
+                      <div class="space-y-1">
+                        <label class="block text-[11px] font-medium sh-text-muted" for="kbDocSource">
+                          Источник (source_file)
+                        </label>
+                        <input id="kbDocSource"
+                               type="text"
+                               x-model="kbDocForm.source_file"
+                               placeholder="manual"
+                               class="w-full h-8 px-2.5 rounded-lg font-mono text-[11px] sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label class="block text-[11px] font-medium sh-text-muted" for="kbDocBody">
+                      Полный текст / ответ (body)
+                    </label>
+                    <textarea id="kbDocBody"
+                              x-model="kbDocForm.body"
+                              rows="7"
+                              placeholder="Полный текст скрипта, регламента или ответа..."
+                              class="w-full p-2.5 rounded-lg text-xs leading-relaxed sh-muted thin-scroll resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+                  </div>
+
+                  <p x-show="kbDocError"
+                     class="text-xs p-2 rounded-lg border"
+                     style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                     x-text="kbDocError"></p>
+
+                  <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    <div class="flex items-center gap-2">
+                      <button type="button"
+                              x-show="kbDocForm.id !== null"
+                              @click="deleteKbDoc()"
+                              class="sh-btn h-8 px-3 text-xs"
+                              :class="kbDocDeleteConfirm ? 'sh-badge-error' : 'sh-btn-ghost'"
+                              x-text="kbDocDeleteConfirm ? 'Точно удалить запись?' : 'Удалить запись'"></button>
+                      <span x-show="kbDocSaved"
+                            class="text-xs font-medium"
+                            style="color: var(--status-success);">
+                        Сохранено и переиндексировано в FTS5
+                      </span>
+                    </div>
+                    <button type="button"
+                            @click="saveKbDoc()"
+                            :disabled="kbDocSaving"
+                            class="sh-btn sh-btn-primary h-9 px-4">
+                      <span x-text="kbDocSaving ? 'Сохранение...' : (kbDocForm.id !== null ? 'Сохранить изменения' : 'Создать запись')"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: SKILL.md Editor & AI Generator -->
+            <div x-show="kbTab === 'skill'" class="space-y-3.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="sh-badge"
+                        :class="skillExists ? 'sh-badge-success' : 'sh-badge-warning'"
+                        x-text="skillExists ? 'SKILL.md настроен' : 'SKILL.md ещё не создан'"></span>
+                  <span class="font-mono text-[11px] sh-text-muted truncate" x-text="skillPath"></span>
+                </div>
+                <span x-show="skillLoading" class="text-xs sh-text-muted">Загрузка...</span>
+              </div>
+
+              <!-- AI Auto-fill Bar -->
+              <div class="p-3 rounded-xl sh-muted space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span class="text-xs font-medium">Заполнить с помощью ИИ по загруженным документам</span>
+                  <span class="text-[11px] sh-text-muted">Используется текущая модель из конфига</span>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <input type="text"
+                         x-model="skillNotes"
+                         placeholder="Опционально: укажите особенности домена, сленг или строгие правила..."
+                         class="flex-1 h-9 px-3 rounded-lg text-xs border sh-border focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"
+                         style="background-color: var(--background);" />
+                  <button type="button"
+                          @click="generateProfileSkillWithAI()"
+                          :disabled="skillGenerating"
+                          class="sh-btn sh-btn-primary h-9 px-3.5 shrink-0">
+                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>
+                    </svg>
+                    <span x-text="skillGenerating ? 'Генерирую...' : 'Заполнить ИИ'"></span>
+                  </button>
+                </div>
+                <p x-show="skillGenStats" class="text-[11px]" style="color: var(--status-success);" x-text="skillGenStats"></p>
+              </div>
+
+              <p x-show="skillError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="skillError"></p>
+
+              <!-- Markdown Editor -->
+              <div class="space-y-1.5">
+                <label class="sr-only" for="skillEditor">Содержимое SKILL.md</label>
+                <textarea id="skillEditor"
+                          x-model="skillContent"
+                          rows="12"
+                          placeholder="# Заголовок профиля&#10;&#10;Нажмите «Заполнить ИИ» после загрузки документов или напишите правила вручную..."
+                          class="w-full p-3 rounded-xl font-mono text-xs leading-relaxed sh-muted thin-scroll resize-y focus:outline-none focus:ring-1 focus:ring-[var(--ring)]"></textarea>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span x-show="skillSaved" class="text-xs font-medium" style="color: var(--status-success);">
+                  Сохранено! Новые запросы сразу используют обновлённый SKILL.md.
+                </span>
+                <span x-show="!skillSaved" class="text-[11px] sh-text-muted">
+                  Изменения применяются сразу без перезапуска сервера.
+                </span>
+                <button type="button"
+                        @click="saveProfileSkill()"
+                        :disabled="skillSaving || !skillContent.trim()"
+                        class="sh-btn sh-btn-primary h-9 px-4">
+                  <span x-text="skillSaving ? 'Сохранение...' : 'Сохранить SKILL.md'"></span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Modal Footer -->
+          <div class="shrink-0 px-4 sm:px-5 py-3 border-t sh-border flex items-center justify-between gap-2"
+               style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom));">
+            <button type="button" @click="closeKbModal()" class="sh-btn sh-btn-outline h-8 px-3">
+              Закрыть
+            </button>
+            <button type="button"
+                    @click="useKbProfileInChat()"
+                    class="sh-btn sh-btn-secondary h-8 px-3">
+              Перейти в чат с «<span x-text="kbProfile"></span>»
+            </button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </dialog>
 </body>
 </html>
