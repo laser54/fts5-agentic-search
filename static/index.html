@@ -112,17 +112,6 @@
         <span class="hidden md:inline" x-text="accessCode ? 'Ключ OK' : 'Доступ'"></span>
       </button>
 
-      <!-- Docs Portal -->
-      <a href="/docs"
-         class="sh-btn sh-btn-ghost h-9 w-9 md:w-auto md:px-2.5"
-         title="Документация и руководство (/docs)"
-         aria-label="Документация">
-        <svg class="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
-        </svg>
-        <span class="hidden md:inline">Документация</span>
-      </a>
-
       <!-- Theme Switcher -->
       <button type="button"
               @click="toggleTheme()"
@@ -1401,13 +1390,11 @@
                      :class="kbDocEditorOpen ? 'block' : 'hidden lg:block'">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <div class="flex items-center gap-2">
-                      <div class="lg:hidden">
-                        <button type="button"
-                                @click="kbDocEditorOpen = false"
-                                class="sh-btn sh-btn-outline h-7 px-2 text-[11px]">
-                          ← Список
-                        </button>
-                      </div>
+                      <button type="button"
+                              @click="kbDocEditorOpen = false"
+                              class="lg:hidden sh-btn sh-btn-outline h-7 px-2 text-[11px]">
+                        ← Список
+                      </button>
                       <span class="text-xs font-semibold"
                             x-text="kbDocForm.id !== null ? `Запись #${kbDocForm.id}` : 'Новая запись в базе'"></span>
                     </div>

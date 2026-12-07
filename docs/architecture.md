@@ -8,7 +8,17 @@
 
 Система спроектирована для баз знаний малого и среднего размера (~500–10 000 документов) с высокими требованиями к точности условий (сроки, пороги, исключения, отрицания) и нулевой инфраструктурной нагрузке (**Zero-Infra**).
 
-![Архитектура FTS5 Agentic Search](assets/diagrams/system-overview.svg){ .doc-diagram }
+```mermaid
+flowchart LR
+    Web["Web UI (Alpine.js + Tailwind)"] -->|REST / SSE| API["FastAPI Core (app/api.py)"]
+    TG["Telegram Bot (aiogram 3.x)"] -->|HTTP / SSE| API
+    API --> Graph["LangGraph StateGraph (app/graph.py)"]
+    Graph <-->|thread_id / loaded_docs| CP[("checkpoints.db (SqliteSaver + tg_sessions)")]
+    Graph -->|load| Skill["skills/{profile}/SKILL.md"]
+    Graph -->|tools| Search["Search Tools (app/search.py)"]
+    Search --> DB[("data/{profile}.db (SQLite FTS5 + trigram)")]
+    Graph <-->|OpenAI-compatible API| LLM["LLM Provider"]
+```
 
 Ключевой принцип: оба клиентских интерфейса (**Web UI** и **Telegram-бот**) не содержат поисковой логики и работают с единым ядром в сервисе `api`.
 
@@ -207,7 +217,22 @@ class AgentState(TypedDict, total=False):
 
 ### 4.2 Топология графа и жизненный цикл запроса
 
-![Топология графа LangGraph](assets/diagrams/langgraph-flow.svg){ .doc-diagram }
+```mermaid
+flowchart TD
+    Start(["Сообщение + thread_id + profile"]) --> Load["Load Skill & Restore State (SqliteSaver)"]
+    Load --> Route{"Route & Rewrite"}
+    Route -->|"Достаточно данных в loaded_docs"| Answer["Generate Answer + Citations [#id]"]
+    Route -->|"Нужен поиск: Standalone -> 2–3 запроса"| Search["Execute Search (RRF FTS5 / Soft Category / list_catalog)"]
+    Search --> Decide{"Оценка кандидатов"}
+    Decide -->|"Нет нужных кандидатов и step_count < 3"| Search
+    Decide -->|"Найдены 1–3 релевантных doc_id"| Read["Read Full Docs (get_documents) + Verify"]
+    Decide -->|"Ничего не найдено / лимит step_count = 3 исчерпан"| NotFound["Abstention: NOT_FOUND + tried_queries"]
+    Read --> Verify{"Данных достаточно?"}
+    Verify -->|"Да + готов answer (fast-path)"| End(["END (ANSWER)"])
+    Verify -->|"Да (нужен отдельный формат)"| Answer
+    Verify -->|"Нет и step_count < 3"| Search
+    Verify -->|"Нет и step_count = 3"| NotFound
+```
 
 ### 4.3 Описание узлов и ключевых механик
 
@@ -303,8 +328,8 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 ### 7.2 Режим 1: Self-Hosted для пользователей публичного репозитория
 
-Сторонний пользователь разворачивает проект у себя по инструкции из [Установка и деплой](deployment.md):
-1. Копирует [`.env.example`](https://github.com/laser54/fts5-agentic-search/blob/main/.env.example) в `.env` и заполняет минимум переменные LLM (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, при публикации в сеть — `ADMIN_ACCESS_CODE`).
+Сторонний пользователь разворачивает проект у себя по инструкции из [README.md](../README.md):
+1. Копирует [.env.example](../.env.example) в `.env` и заполняет минимум переменные LLM (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, при публикации в сеть — `ADMIN_ACCESS_CODE`).
 2. Запускает API + Web UI (`docker compose up --build -d`) или полный стек с Telegram-ботом (`docker compose --profile bot up --build -d`).
 3. Загружает файлы БЗ через окно **«Управление БЗ»** в Web UI либо через `scripts/seed_support_db.py`.
 
@@ -319,9 +344,9 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 1. Код считывает конфигурацию из `os.environ` (через `pydantic-settings`); локальный `.env` подключается только как опциональный источник при наличии файла.
 2. В `compose.yml` переменные пробрасываются через секцию `environment:` с безопасными значениями по умолчанию (`${VAR:-default}`), без жёсткой зависимости от `env_file: .env`.
-3. Все секреты и идентификаторы внешнего окружения (`bws`, домены VPS, приватные ключи и выгрузки БД) исключены из репозитория через [`.gitignore`](https://github.com/laser54/fts5-agentic-search/blob/main/.gitignore) и [`.dockerignore`](https://github.com/laser54/fts5-agentic-search/blob/main/.dockerignore).
+3. Все секреты и идентификаторы внешнего окружения (`bws`, домены VPS, приватные ключи и выгрузки БД) исключены из репозитория через [.gitignore](../.gitignore) и [.dockerignore](../.dockerignore).
 
-Полный перечень переменных окружения и их значения по умолчанию приведены в [`.env.example`](https://github.com/laser54/fts5-agentic-search/blob/main/.env.example) и разделе [Установка и деплой](deployment.md).
+Полный перечень переменных окружения и их значения по умолчанию приведены в [.env.example](../.env.example).
 
 ---
 

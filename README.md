@@ -212,7 +212,7 @@ docker compose up --build -d
 docker compose --profile bot up --build -d
 ```
 
-После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`, встроенный портал документации (без внешних CDN) — на `http://localhost:8000/docs`, а Swagger UI — на `http://localhost:8000/api/docs`.
+После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`.
 
 ### 3. Локальный запуск для разработки, проверки и тестов
 

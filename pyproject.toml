@@ -14,7 +14,6 @@ dependencies = [
     "httpx>=0.28",
     "langgraph>=0.4",
     "langgraph-checkpoint-sqlite>=2.0",
-    "markdown>=3.7",
     "openai>=1.60",
     "openpyxl>=3.1",
     "pydantic>=2.10",
