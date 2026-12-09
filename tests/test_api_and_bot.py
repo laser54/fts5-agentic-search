@@ -853,3 +853,89 @@ def test_docs_fallback_503_when_site_not_built(tmp_path: Path) -> None:
             assert swagger.status_code == 200
     finally:
         runner.close()
+
+
+def test_favicon_and_admin_session_logs(tmp_path: Path) -> None:
+    settings, evals_path = _prepare_api_test_env(tmp_path)
+    settings.admin_access_code = "secret-admin"
+    runner = AgentRunner(settings=settings, llm_client=FakeLLMClient())
+    app = create_app(
+        settings=settings,
+        runner=runner,
+        static_dir=Path("static"),
+        evals_latest_path=evals_path,
+    )
+    try:
+        with TestClient(app) as client:
+            fav = client.get("/favicon.ico")
+            assert fav.status_code == 200
+            assert "<svg" in fav.text
+
+            fav_static = client.get("/static/favicon.svg")
+            assert fav_static.status_code == 200
+            assert "<svg" in fav_static.text
+
+            # Chat via REST (web) and SSE (telegram) should both be logged
+            web_resp = client.post(
+                "/api/chat",
+                json={
+                    "message": "Сколько дней на возврат товара?",
+                    "thread_id": "web-thread-1",
+                    "profile": "support",
+                },
+            )
+            assert web_resp.status_code == 200
+
+            tg_resp = client.post(
+                "/api/chat/stream",
+                json={
+                    "message": "Уточнение по возврату",
+                    "thread_id": "tg-999-1",
+                    "profile": "support",
+                },
+                headers={
+                    "X-Client-Channel": "telegram",
+                    "X-Client-User": "tg:999 (@tester)",
+                },
+            )
+            assert tg_resp.status_code == 200
+            assert "event: done" in tg_resp.text
+
+            # Admin endpoints require X-Admin-Code
+            unauth = client.get("/api/admin/sessions")
+            assert unauth.status_code == 401
+
+            headers = {"X-Admin-Code": "secret-admin"}
+            listed = client.get("/api/admin/sessions", headers=headers)
+            assert listed.status_code == 200
+            data = listed.json()
+            assert data["total"] == 2
+            assert data["total_turns"] == 2
+            assert data["profiles"] == ["support"]
+            assert [item["thread_id"] for item in data["items"]] == [
+                "tg-999-1",
+                "web-thread-1",
+            ]
+
+            tg_only = client.get("/api/admin/sessions?channel=telegram", headers=headers)
+            assert tg_only.status_code == 200
+            assert tg_only.json()["total"] == 1
+            assert tg_only.json()["items"][0]["client_id"] == "tg:999 (@tester)"
+
+            search_q = client.get("/api/admin/sessions?q=Сколько", headers=headers)
+            assert search_q.status_code == 200
+            assert search_q.json()["total"] == 1
+            assert search_q.json()["items"][0]["thread_id"] == "web-thread-1"
+
+            detail = client.get("/api/admin/sessions/web-thread-1", headers=headers)
+            assert detail.status_code == 200
+            detail_json = detail.json()
+            assert detail_json["channel"] == "web"
+            assert len(detail_json["turns"]) == 1
+            assert detail_json["turns"][0]["user_message"] == "Сколько дней на возврат товара?"
+            assert detail_json["turns"][0]["citations"] == [1]
+
+            missing = client.get("/api/admin/sessions/nonexistent", headers=headers)
+            assert missing.status_code == 404
+    finally:
+        runner.close()

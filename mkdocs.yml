@@ -9,6 +9,7 @@ docs_dir: docs
 theme:
   name: material
   language: ru
+  favicon: assets/favicon.svg
   icon:
     repo: fontawesome/brands/github
   font: false
@@ -73,6 +74,5 @@ nav:
   - Администрирование БЗ: admin-guide.md
   - Технологии: technologies.md
   - Архитектура: architecture.md
-  - Golden Eval: evals.md
   - Установка и деплой: deployment.md
   - Открыть приложение ↗: /

@@ -361,11 +361,16 @@ class ApiClient:
         message: str,
         thread_id: str,
         profile: str,
+        client_user: str | None = None,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+        headers = {"X-Client-Channel": "telegram"}
+        if client_user:
+            headers["X-Client-User"] = client_user
         async with self._client.stream(
             "POST",
             "/api/chat/stream",
             json={"message": message, "thread_id": thread_id, "profile": profile},
+            headers=headers,
         ) as resp:
             resp.raise_for_status()
             event_name = "message"
@@ -652,6 +657,8 @@ def build_router(settings: Settings, api: ApiClient) -> Router:
 
         in_flight_users.add(user_id)
         session = await _ensure_session(user_id)
+        username = getattr(message.from_user, "username", None) if message.from_user else None
+        client_user = f"tg:{user_id}" + (f" (@{username})" if username else "")
         bot = message.bot
         use_draft = bot is not None and hasattr(bot, "send_message_draft")
         draft_id = (message.message_id & 0x7FFFFFFF) or 1
@@ -679,6 +686,7 @@ def build_router(settings: Settings, api: ApiClient) -> Router:
                     message=query_text,
                     thread_id=session.active_thread_id,
                     profile=session.profile,
+                    client_user=client_user,
                 ):
                     if event_name == "done":
                         final_response = ChatResponse.model_validate(payload)

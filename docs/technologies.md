@@ -52,3 +52,13 @@ score(d) = -sum( w_q / (20.0 + rank_q(d)) )
 
 ### 5. Изоляция сессий и OpenCode Go
 При работе через шлюз OpenCode Go (`opencode.ai` / `*.opencode.ai`) хелпер `build_llm_extra_headers` автоматически добавляет заголовок `x-opencode-session` равный `thread_id` диалога (передаётся явно через `AgentState` без `ContextVar`, что полностью безопасно при многопоточном SSE-стриминге).
+
+---
+
+## Исследовательская база
+
+Архитектурные решения **FTS5 Agentic** опираются на результаты профильных работ по информационному поиску и агентным системам:
+
+- **[BEIR (NeurIPS 2021)](https://arxiv.org/abs/2104.08663)** и **[T²-RAGBench (2025)](https://arxiv.org/abs/2506.12071)** — показывают устойчивое преимущество лексического **BM25** над плотными векторными эмбеддингами в zero-shot сценариях, на редких терминах, точных кодах и структурированных таблицах.
+- **[IRCoT (ACL 2023)](https://arxiv.org/abs/2212.10509)** и **[Agentic RAG Survey (2025)](https://arxiv.org/abs/2501.09136)** — обосновывают переход от однопроходного `retrieve -> generate` к итеративному циклу с переформулированием запросов, дочитыванием контекста и верификацией.
+- **[Anthropic: Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval)** и **[Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents)** — подтверждают критическую роль BM25 для точных совпадений и эффективность простых, ограниченных по шагам агентных циклов с детерминированными инструментами.

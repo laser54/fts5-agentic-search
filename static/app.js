@@ -86,6 +86,24 @@ function agenticSearchApp() {
     skillGenerating: false,
     skillGenStats: "",
 
+    adminSessions: [],
+    adminSessionsTotal: 0,
+    adminSessionsTotalTurns: 0,
+    adminSessionsNotFoundTurns: 0,
+    adminLogsProfiles: [],
+    adminLogsQuery: "",
+    adminLogsProfile: "",
+    adminLogsChannel: "",
+    adminLogsStatus: "",
+    adminLogsLimit: 25,
+    adminLogsOffset: 0,
+    adminLogsLoading: false,
+    adminLogsError: "",
+    adminLogsTimer: null,
+    adminSelectedSession: null,
+    adminSessionDetailLoading: false,
+    adminSessionDetailOpen: false,
+
     historyOpen:
       typeof window !== "undefined"
         ? window.innerWidth >= 1024
@@ -112,6 +130,7 @@ function agenticSearchApp() {
 
     docCache: {},
     activeDoc: null,
+    activeDocProfile: null,
     docLoading: false,
     docError: "",
     copiedDoc: false,
@@ -807,13 +826,15 @@ function agenticSearchApp() {
       );
     },
 
-    async openDocument(docId) {
+    async openDocument(docId, profileOverride = null) {
+      const targetProfile = profileOverride || this.selectedProfile;
       const dialog = document.getElementById("docModal");
-      const key = `${this.selectedProfile}:${docId}`;
+      const key = `${targetProfile}:${docId}`;
       const cached = this.docCache[key];
 
       this.docError = "";
       this.copiedDoc = false;
+      this.activeDocProfile = targetProfile;
 
       if (cached) {
         this.activeDoc = cached;
@@ -828,7 +849,7 @@ function agenticSearchApp() {
 
       try {
         const res = await fetch(
-          `/api/documents/${encodeURIComponent(this.selectedProfile)}/${docId}`
+          `/api/documents/${encodeURIComponent(targetProfile)}/${docId}`
         );
         if (!res.ok) {
           throw new Error(`Документ #${docId} не найден (HTTP ${res.status})`);
@@ -996,6 +1017,12 @@ function agenticSearchApp() {
       this.kbDocsTotal = 0;
       this.kbDocEditorOpen = false;
       this.pendingEditDocId = null;
+      this.adminSessions = [];
+      this.adminSessionsTotal = 0;
+      this.adminSessionsTotalTurns = 0;
+      this.adminSessionsNotFoundTurns = 0;
+      this.adminSelectedSession = null;
+      this.adminSessionDetailOpen = false;
     },
 
     async openKbModal(tab = "files", editDocId = null) {
@@ -1036,8 +1063,16 @@ function agenticSearchApp() {
     },
 
     async openEditDocumentFromModal(docId) {
+      const targetProfile = this.activeDocProfile || this.selectedProfile || "support";
       this.closeDocModal();
       await this.openKbModal("records", docId);
+      if (this.kbProfile !== targetProfile) {
+        this.kbProfile = targetProfile;
+        this.pendingEditDocId = docId;
+        if (this.adminUnlocked) {
+          await this.refreshKbProfileData();
+        }
+      }
     },
 
     closeKbModal() {
@@ -1097,6 +1132,9 @@ function agenticSearchApp() {
       const tasks = [this.loadKbSources(), this.loadProfileSkill()];
       if (this.kbTab === "records" || this.pendingEditDocId !== null) {
         tasks.push(this.loadKbDocuments(true));
+      }
+      if (this.kbTab === "logs") {
+        tasks.push(this.loadAdminSessions(true));
       }
       await Promise.all(tasks);
       if (this.pendingEditDocId !== null) {
@@ -1563,6 +1601,103 @@ function agenticSearchApp() {
         ]);
       } catch (err) {
         this.kbDocError = err instanceof Error ? err.message : String(err);
+      }
+    },
+
+    formatIsoDateTime(isoStr) {
+      if (!isoStr) return "";
+      const date = new Date(isoStr);
+      if (Number.isNaN(date.getTime())) return String(isoStr);
+      return date.toLocaleString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    },
+
+    searchAdminSessionsDebounced() {
+      clearTimeout(this.adminLogsTimer);
+      this.adminLogsTimer = setTimeout(() => {
+        this.loadAdminSessions(true);
+      }, 240);
+    },
+
+    async loadAdminSessions(resetOffset = false) {
+      if (!this.adminUnlocked) return;
+      if (resetOffset) this.adminLogsOffset = 0;
+      this.adminLogsLoading = true;
+      this.adminLogsError = "";
+      try {
+        const params = new URLSearchParams({
+          limit: String(this.adminLogsLimit),
+          offset: String(this.adminLogsOffset),
+        });
+        if (this.adminLogsQuery.trim()) params.set("q", this.adminLogsQuery.trim());
+        if (this.adminLogsProfile.trim()) params.set("profile", this.adminLogsProfile.trim());
+        if (this.adminLogsChannel.trim()) params.set("channel", this.adminLogsChannel.trim());
+        if (this.adminLogsStatus.trim()) params.set("status", this.adminLogsStatus.trim());
+        const res = await fetch(`/api/admin/sessions?${params.toString()}`, {
+          headers: this.adminHeaders(),
+        });
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки логов (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        this.adminSessions = Array.isArray(data.items) ? data.items : [];
+        this.adminSessionsTotal = Number(data.total || 0);
+        this.adminSessionsTotalTurns = Number(data.total_turns || 0);
+        this.adminSessionsNotFoundTurns = Number(data.not_found_turns || 0);
+        this.adminLogsProfiles = Array.isArray(data.profiles) ? data.profiles : [];
+
+        if (this.adminSelectedSession?.thread_id) {
+          const stillVisible = this.adminSessions.some(
+            (s) => s.thread_id === this.adminSelectedSession.thread_id
+          );
+          if (stillVisible) {
+            await this.selectAdminSession(this.adminSelectedSession.thread_id, false);
+          } else if (this.adminSessions.length > 0) {
+            await this.selectAdminSession(this.adminSessions[0].thread_id, false);
+          } else {
+            this.adminSelectedSession = null;
+          }
+        } else if (this.adminSessions.length > 0) {
+          await this.selectAdminSession(this.adminSessions[0].thread_id, false);
+        }
+      } catch (err) {
+        this.adminLogsError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.adminLogsLoading = false;
+      }
+    },
+
+    async selectAdminSession(threadId, openMobileDetail = true) {
+      if (!this.adminUnlocked || !threadId) return;
+      this.adminSessionDetailLoading = true;
+      this.adminLogsError = "";
+      if (openMobileDetail) this.adminSessionDetailOpen = true;
+      try {
+        const res = await fetch(`/api/admin/sessions/${encodeURIComponent(threadId)}`, {
+          headers: this.adminHeaders(),
+        });
+        if (res.status === 401) {
+          this.adminUnlocked = false;
+          throw new Error("Требуется авторизация администратора.");
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.detail || `Ошибка загрузки сессии (HTTP ${res.status})`);
+        }
+        this.adminSelectedSession = await res.json();
+      } catch (err) {
+        this.adminLogsError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.adminSessionDetailLoading = false;
       }
     },
   };

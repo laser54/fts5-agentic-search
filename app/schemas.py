@@ -284,3 +284,64 @@ class AdminDocumentWriteRequest(BaseModel):
     category: str = ""
     tags: str = ""
     source_file: str = "manual"
+
+
+class AdminChatLogItem(BaseModel):
+    """Single logged user query and assistant answer inside a thread."""
+
+    id: int
+    created_at: str
+    thread_id: str
+    profile: str
+    channel: str
+    client_id: str = ""
+    user_message: str
+    status: Literal["ANSWER", "NOT_FOUND"]
+    answer: str
+    citations: list[int] = Field(default_factory=list)
+    tried_queries: list[str] = Field(default_factory=list)
+    loaded_doc_ids: list[int] = Field(default_factory=list)
+    from_cache: bool = False
+    step_count: int = 0
+    latency_ms: float = 0.0
+    total_tokens: int = 0
+
+
+class AdminSessionSummary(BaseModel):
+    """Aggregated user session summary for the admin session logs viewer."""
+
+    thread_id: str
+    profile: str
+    channel: str
+    client_id: str = ""
+    turn_count: int
+    not_found_count: int = 0
+    first_query: str
+    last_query: str
+    last_status: Literal["ANSWER", "NOT_FOUND"]
+    total_tokens: int = 0
+    started_at: str
+    last_activity_at: str
+
+
+class AdminSessionListResponse(BaseModel):
+    """Paginated list of logged user sessions and aggregate counters."""
+
+    total: int
+    total_turns: int = 0
+    not_found_turns: int = 0
+    limit: int
+    offset: int
+    profiles: list[str] = Field(default_factory=list)
+    items: list[AdminSessionSummary] = Field(default_factory=list)
+
+
+class AdminSessionDetailResponse(BaseModel):
+    """Full chronological turn log for a single thread_id."""
+
+    thread_id: str
+    profile: str
+    channel: str
+    client_id: str = ""
+    turns: list[AdminChatLogItem] = Field(default_factory=list)
+

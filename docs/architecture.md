@@ -244,12 +244,13 @@ class AgentState(TypedDict, total=False):
 | `GET /health` | Проверка готовности сервиса, профилей и настроек LLM/админки | `status`, `profiles`, `auth_required`, `admin_auth_required`, `web_upload_enabled`, `max_upload_mb`, `llm_model`, `llm_provider`, `llm_configured` |
 | `GET /api/llm/status` | Живая проверка доступности шлюза LLM (кэш 60 с, `?refresh=true`) | `status` (`active`/`auth_error`/`unconfigured`/…), `model`, `provider`, `latency_ms`, `detail` |
 | `GET /api/profiles` | Список доступных баз знаний и их скиллов | `id`, `title`, `doc_count`, `has_skill` |
-| `POST /api/chat` | Синхронный запрос к графу (evals и простые клиенты; опц. `X-Access-Code`) | Запрос: `message`, `thread_id`, `profile`. Ответ: `status`, `answer`, `citations`, `tried_queries`, `trace` |
+| `POST /api/chat` | Синхронный запрос к графу (для простых клиентов и интеграций; опц. `X-Access-Code`) | Запрос: `message`, `thread_id`, `profile`. Ответ: `status`, `answer`, `citations`, `tried_queries`, `trace` |
 | `POST /api/chat/stream` | SSE-поток шагов графа и ответа (для Web UI и Telegram) | События: `step`, `search`, `read_docs`, `done`, `error` |
 | `GET /api/documents/{profile}/{doc_id}` | Получение полного текста документа по ссылке `[#doc_id]` из UI | `id`, `title`, `category`, `tags`, `body`, `source_file`, `updated_at` |
-| `GET /api/evals/latest` | Последний отчёт прогона Golden Eval для вкладки «Eval-табло» | Метрики Baseline vs Agentic Search и разбивка по категориям |
 | `GET` / `PUT /api/tg/session/{user_id}` | Чтение и сохранение активного треда/профиля Telegram-бота | `user_id`, `active_thread_id`, `profile`, `updated_at` |
 | `POST /api/admin/verify` | Проверка `X-Admin-Code` (с rate limit от перебора) | `{"ok": true}` |
+| `GET /api/admin/sessions` | Просмотр логов сессий пользователей (фильтры `q`, `profile`, `channel`, `status`; `X-Admin-Code`) | `AdminSessionListResponse` |
+| `GET /api/admin/sessions/{thread_id}` | Детальный хронологический лог всех запросов и ответов в сессии (`X-Admin-Code`) | `AdminSessionDetailResponse` |
 | `POST /api/profiles/{profile}/import` | Админская загрузка `.xlsx/.xlsm/.csv/.pdf/.docx/.md/.txt/.jsonl` (`X-Admin-Code`) | Multipart `files[]`, `overwrite`, `default_category` -> `BatchImportResponse` |
 | `GET` / `DELETE /api/profiles/{profile}/sources` | Список загруженных источников и удаление документов по `source_file` (`X-Admin-Code`) | `SourceFileInfo[]` / `{"deleted": N, "total_in_db": M}` |
 | `GET` / `POST /api/profiles/{profile}/documents` | Поиск, фильтрация и создание записей в БД профиля (`X-Admin-Code`) | `AdminDocumentListResponse` / `AdminDocumentWriteRequest` -> `AdminDocumentItem` |
@@ -329,4 +330,4 @@ data: {"status": "ANSWER", "answer": "...", "citations": [142], "tried_queries":
 
 1. **Второй домен подключён (`sadd-qa`):** реальная база скриптов поддержки САДД / ДЕЛО-Web подтвердила переносимость движка и вдохновила 4-колоночные веса BM25, мультикатегории и мягкий поиск по категориям без хардкода домена в Python.
 2. **Быстрая LLM и fast-path ответа:** объединённый узел `read_and_verify` (формирование ответа сразу при `sufficient=true`) сократил количество последовательных вызовов модели, а явная передача `session_id` (`x-opencode-session`) обеспечила совместимость с OpenCode Go.
-3. **Необходимость гибридного поиска (`sqlite-vec`):** решение остаётся привязанным к результатам [Golden Eval](evals.md) — если связка `FTS5 (RRF) + list_catalog + LLM` просядет на семантических перефразированиях, в тот же файл `data/<profile>.db` может быть добавлен локальный индекс `sqlite-vec` без изменения клиентского контура.
+3. **Необходимость гибридного поиска (`sqlite-vec`):** если связка `FTS5 (RRF) + list_catalog + LLM` просядет на семантических перефразированиях в реальных сценариях, в тот же файл `data/<profile>.db` может быть добавлен локальный индекс `sqlite-vec` без изменения клиентского контура.

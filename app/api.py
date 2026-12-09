@@ -32,12 +32,15 @@ from app.config import Settings, build_llm_extra_headers, get_settings
 from app.db import (
     delete_document,
     delete_documents_by_source,
+    get_admin_session_turns,
     get_connection,
     get_document_admin,
     get_tg_session,
     init_checkpoints_db,
     init_knowledge_db,
+    insert_chat_log,
     insert_document,
+    list_admin_sessions,
     list_documents_admin,
     list_sources,
     update_document,
@@ -49,6 +52,8 @@ from app.schemas import (
     AdminDocumentItem,
     AdminDocumentListResponse,
     AdminDocumentWriteRequest,
+    AdminSessionDetailResponse,
+    AdminSessionListResponse,
     BatchImportResponse,
     ChatRequest,
     ChatResponse,
@@ -413,6 +418,13 @@ def create_app(
             raise HTTPException(status_code=404, detail="Web UI index.html not found.")
         return FileResponse(index_path)
 
+    @fastapi_app.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon() -> FileResponse:
+        favicon_path = resolved_static / "favicon.svg"
+        if not favicon_path.exists():
+            raise HTTPException(status_code=404, detail="Favicon not found.")
+        return FileResponse(favicon_path, media_type="image/svg+xml")
+
     @fastapi_app.get("/health")
     def health() -> dict[str, Any]:
         profiles = _discover_profiles(app_settings)
@@ -461,30 +473,89 @@ def create_app(
             )
         return profile
 
+    def _resolve_client_meta(
+        request: Request,
+        thread_id: str | None,
+        x_client_channel: str | None,
+        x_client_user: str | None,
+    ) -> tuple[str, str]:
+        raw_channel = (x_client_channel or "").strip().lower()
+        if raw_channel in {"web", "telegram", "api"}:
+            channel = raw_channel
+        elif thread_id and thread_id.startswith("tg-"):
+            channel = "telegram"
+        else:
+            channel = "web"
+
+        raw_user = (x_client_user or "").strip()
+        client_id = raw_user[:120] if raw_user else _client_ip(request)[:120]
+        return channel, client_id
+
+    def _record_chat_log(
+        *,
+        user_message: str,
+        channel: str,
+        client_id: str,
+        response: ChatResponse,
+    ) -> None:
+        try:
+            init_checkpoints_db(app_settings.checkpoints_db_path)
+            with get_connection(app_settings.checkpoints_db_path) as conn:
+                insert_chat_log(
+                    conn,
+                    thread_id=response.thread_id,
+                    profile=response.profile,
+                    channel=channel,
+                    client_id=client_id,
+                    user_message=user_message,
+                    response=response,
+                )
+        except Exception:
+            # Never break chat delivery if session audit logging fails.
+            pass
+
     @fastapi_app.post("/api/chat", response_model=ChatResponse)
     async def chat_sync(
         payload: ChatRequest,
         request: Request,
         x_access_code: str | None = Header(default=None),
+        x_client_channel: str | None = Header(default=None),
+        x_client_user: str | None = Header(default=None),
     ) -> ChatResponse:
         _check_access_code(app_settings, x_access_code)
         profile = _resolve_target_profile(payload.profile)
+        channel, client_id = _resolve_client_meta(
+            request, payload.thread_id, x_client_channel, x_client_user
+        )
         active_runner: AgentRunner = request.app.state.runner
-        return await run_in_threadpool(
+        result = await run_in_threadpool(
             active_runner.invoke,
             payload.message,
             payload.thread_id,
             profile,
         )
+        await run_in_threadpool(
+            _record_chat_log,
+            user_message=payload.message,
+            channel=channel,
+            client_id=client_id,
+            response=result,
+        )
+        return result
 
     @fastapi_app.post("/api/chat/stream")
     def chat_stream(
         payload: ChatRequest,
         request: Request,
         x_access_code: str | None = Header(default=None),
+        x_client_channel: str | None = Header(default=None),
+        x_client_user: str | None = Header(default=None),
     ) -> StreamingResponse:
         _check_access_code(app_settings, x_access_code)
         profile = _resolve_target_profile(payload.profile)
+        channel, client_id = _resolve_client_meta(
+            request, payload.thread_id, x_client_channel, x_client_user
+        )
         active_runner: AgentRunner = request.app.state.runner
 
         def event_generator() -> Iterator[str]:
@@ -498,6 +569,12 @@ def create_app(
                         if item.event != "done":
                             yield _format_sse(item.event, item.model_dump())
                     elif isinstance(item, ChatResponse):
+                        _record_chat_log(
+                            user_message=payload.message,
+                            channel=channel,
+                            client_id=client_id,
+                            response=item,
+                        )
                         yield _format_sse("done", item.model_dump())
             except Exception as exc:  # pragma: no cover - defensive SSE error boundary
                 yield _format_sse("error", {"detail": str(exc)})
@@ -572,6 +649,65 @@ def create_app(
     ) -> dict[str, bool]:
         _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
         return {"ok": True}
+
+    @fastapi_app.get("/api/admin/sessions", response_model=AdminSessionListResponse)
+    def list_admin_sessions_endpoint(
+        request: Request,
+        q: str = "",
+        profile: str = "",
+        status: str = "",
+        channel: str = "",
+        limit: int = 30,
+        offset: int = 0,
+        x_admin_code: str | None = Header(default=None),
+    ) -> AdminSessionListResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        clamped_limit = max(1, min(limit, 100))
+        clamped_offset = max(0, offset)
+        init_checkpoints_db(app_settings.checkpoints_db_path)
+        with get_connection(app_settings.checkpoints_db_path) as conn:
+            items, total, total_turns, not_found_turns, profiles = list_admin_sessions(
+                conn,
+                q=q,
+                profile=profile,
+                status_filter=status,
+                channel=channel,
+                limit=clamped_limit,
+                offset=clamped_offset,
+            )
+        return AdminSessionListResponse(
+            total=total,
+            total_turns=total_turns,
+            not_found_turns=not_found_turns,
+            limit=clamped_limit,
+            offset=clamped_offset,
+            profiles=profiles,
+            items=items,
+        )
+
+    @fastapi_app.get("/api/admin/sessions/{thread_id}", response_model=AdminSessionDetailResponse)
+    def get_admin_session_detail_endpoint(
+        thread_id: str,
+        request: Request,
+        x_admin_code: str | None = Header(default=None),
+    ) -> AdminSessionDetailResponse:
+        _check_admin_access(app_settings, x_admin_code, request=request, failure_log=admin_failures)
+        cleaned_thread = thread_id.strip()
+        if not cleaned_thread:
+            raise HTTPException(status_code=400, detail="Invalid thread_id.")
+        init_checkpoints_db(app_settings.checkpoints_db_path)
+        with get_connection(app_settings.checkpoints_db_path) as conn:
+            turns = get_admin_session_turns(conn, cleaned_thread)
+        if not turns:
+            raise HTTPException(status_code=404, detail=f"Session '{cleaned_thread}' not found.")
+        last_turn = turns[-1]
+        return AdminSessionDetailResponse(
+            thread_id=cleaned_thread,
+            profile=last_turn.profile,
+            channel=last_turn.channel,
+            client_id=last_turn.client_id,
+            turns=turns,
+        )
 
     @fastapi_app.post("/api/profiles/{profile}/import", response_model=BatchImportResponse)
     async def import_profile_files(

@@ -1,10 +1,19 @@
 """SQLite connection management, schema initialization, and CRUD helpers."""
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from app.schemas import AdminDocumentItem, DocumentInput, SourceFileInfo, TgSession
+from app.schemas import (
+    AdminChatLogItem,
+    AdminDocumentItem,
+    AdminSessionSummary,
+    ChatResponse,
+    DocumentInput,
+    SourceFileInfo,
+    TgSession,
+)
 
 KNOWLEDGE_DDL = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -97,6 +106,29 @@ CREATE TABLE IF NOT EXISTS tg_sessions (
     profile TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+
+CREATE TABLE IF NOT EXISTS chat_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    thread_id TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'web',
+    client_id TEXT NOT NULL DEFAULT '',
+    user_message TEXT NOT NULL,
+    status TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    tried_queries_json TEXT NOT NULL DEFAULT '[]',
+    loaded_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+    from_cache INTEGER NOT NULL DEFAULT 0,
+    step_count INTEGER NOT NULL DEFAULT 0,
+    latency_ms REAL NOT NULL DEFAULT 0.0,
+    total_tokens INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_logs_created_at ON chat_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_logs_thread_id ON chat_logs(thread_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_chat_logs_profile ON chat_logs(profile);
 """
 
 
@@ -591,3 +623,247 @@ def upsert_tg_session(
     session = get_tg_session(conn, user_id)
     assert session is not None
     return session
+
+
+def _decode_json_int_list(raw: str | None) -> list[int]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[int] = []
+    for item in parsed:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _decode_json_str_list(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed]
+
+
+def insert_chat_log(
+    conn: sqlite3.Connection,
+    *,
+    thread_id: str,
+    profile: str,
+    channel: str,
+    client_id: str,
+    user_message: str,
+    response: ChatResponse,
+) -> int:
+    """Persist a single completed chat turn for admin session auditing."""
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO chat_logs (
+                thread_id, profile, channel, client_id, user_message,
+                status, answer, citations_json, tried_queries_json,
+                loaded_doc_ids_json, from_cache, step_count, latency_ms, total_tokens
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                thread_id,
+                profile,
+                channel,
+                client_id,
+                user_message,
+                response.status,
+                response.answer,
+                json.dumps(response.citations, ensure_ascii=False),
+                json.dumps(response.tried_queries, ensure_ascii=False),
+                json.dumps(response.loaded_doc_ids, ensure_ascii=False),
+                1 if response.from_cache else 0,
+                int(response.step_count),
+                float(response.latency_ms),
+                int(response.usage.total_tokens),
+            ),
+        )
+        assert cursor.lastrowid is not None
+        return int(cursor.lastrowid)
+
+
+def list_admin_sessions(
+    conn: sqlite3.Connection,
+    *,
+    q: str = "",
+    profile: str = "",
+    status_filter: str = "",
+    channel: str = "",
+    limit: int = 30,
+    offset: int = 0,
+) -> tuple[list[AdminSessionSummary], int, int, int, list[str]]:
+    """Return paginated session summaries, aggregate counts, and seen profiles."""
+    stats_row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_turns,
+            COALESCE(SUM(CASE WHEN status = 'NOT_FOUND' THEN 1 ELSE 0 END), 0) AS not_found_turns
+        FROM chat_logs
+        """
+    ).fetchone()
+    total_turns = int(stats_row["total_turns"]) if stats_row else 0
+    not_found_turns = int(stats_row["not_found_turns"]) if stats_row else 0
+    profiles = [
+        str(r["profile"])
+        for r in conn.execute(
+            "SELECT DISTINCT profile FROM chat_logs ORDER BY profile ASC"
+        ).fetchall()
+    ]
+
+    where_clauses: list[str] = []
+    params: list[object] = []
+
+    cleaned_profile = profile.strip()
+    if cleaned_profile:
+        where_clauses.append("l.profile = ?")
+        params.append(cleaned_profile)
+
+    cleaned_channel = channel.strip().lower()
+    if cleaned_channel:
+        where_clauses.append("LOWER(l.channel) = ?")
+        params.append(cleaned_channel)
+
+    cleaned_status = status_filter.strip().upper()
+    if cleaned_status in {"ANSWER", "NOT_FOUND"}:
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM chat_logs sl WHERE sl.thread_id = s.thread_id AND sl.status = ?)"
+        )
+        params.append(cleaned_status)
+
+    cleaned_q = q.strip()
+    if cleaned_q:
+        like_val = f"%{cleaned_q}%"
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM chat_logs ql WHERE ql.thread_id = s.thread_id AND ("
+            "LOWER(ql.user_message) LIKE LOWER(?) OR LOWER(ql.answer) LIKE LOWER(?) "
+            "OR LOWER(ql.thread_id) LIKE LOWER(?) OR LOWER(ql.client_id) LIKE LOWER(?)"
+            "))"
+        )
+        params.extend([like_val, like_val, like_val, like_val])
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    base_cte = """
+        WITH session_agg AS (
+            SELECT
+                thread_id,
+                COUNT(*) AS turn_count,
+                SUM(CASE WHEN status = 'NOT_FOUND' THEN 1 ELSE 0 END) AS not_found_count,
+                MIN(id) AS first_id,
+                MAX(id) AS last_id,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                MIN(created_at) AS started_at,
+                MAX(created_at) AS last_activity_at
+            FROM chat_logs
+            GROUP BY thread_id
+        )
+    """
+
+    total_row = conn.execute(
+        f"""
+        {base_cte}
+        SELECT COUNT(*) AS cnt
+        FROM session_agg s
+        JOIN chat_logs l ON l.id = s.last_id
+        {where_sql}
+        """,
+        params,
+    ).fetchone()
+    total_sessions = int(total_row["cnt"]) if total_row else 0
+
+    rows = conn.execute(
+        f"""
+        {base_cte}
+        SELECT
+            s.thread_id,
+            l.profile,
+            l.channel,
+            l.client_id,
+            s.turn_count,
+            s.not_found_count,
+            f.user_message AS first_query,
+            l.user_message AS last_query,
+            l.status AS last_status,
+            s.total_tokens,
+            s.started_at,
+            s.last_activity_at
+        FROM session_agg s
+        JOIN chat_logs f ON f.id = s.first_id
+        JOIN chat_logs l ON l.id = s.last_id
+        {where_sql}
+        ORDER BY s.last_id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, limit, offset),
+    ).fetchall()
+
+    items = [
+        AdminSessionSummary(
+            thread_id=str(row["thread_id"]),
+            profile=str(row["profile"]),
+            channel=str(row["channel"]),
+            client_id=str(row["client_id"]),
+            turn_count=int(row["turn_count"]),
+            not_found_count=int(row["not_found_count"]),
+            first_query=str(row["first_query"]),
+            last_query=str(row["last_query"]),
+            last_status="NOT_FOUND" if str(row["last_status"]) == "NOT_FOUND" else "ANSWER",
+            total_tokens=int(row["total_tokens"]),
+            started_at=str(row["started_at"]),
+            last_activity_at=str(row["last_activity_at"]),
+        )
+        for row in rows
+    ]
+    return items, total_sessions, total_turns, not_found_turns, profiles
+
+
+def get_admin_session_turns(conn: sqlite3.Connection, thread_id: str) -> list[AdminChatLogItem]:
+    """Return all logged turns for thread_id in chronological order."""
+    rows = conn.execute(
+        """
+        SELECT
+            id, created_at, thread_id, profile, channel, client_id, user_message,
+            status, answer, citations_json, tried_queries_json, loaded_doc_ids_json,
+            from_cache, step_count, latency_ms, total_tokens
+        FROM chat_logs
+        WHERE thread_id = ?
+        ORDER BY id ASC
+        """,
+        (thread_id,),
+    ).fetchall()
+    return [
+        AdminChatLogItem(
+            id=int(row["id"]),
+            created_at=str(row["created_at"]),
+            thread_id=str(row["thread_id"]),
+            profile=str(row["profile"]),
+            channel=str(row["channel"]),
+            client_id=str(row["client_id"]),
+            user_message=str(row["user_message"]),
+            status="NOT_FOUND" if str(row["status"]) == "NOT_FOUND" else "ANSWER",
+            answer=str(row["answer"]),
+            citations=_decode_json_int_list(row["citations_json"]),
+            tried_queries=_decode_json_str_list(row["tried_queries_json"]),
+            loaded_doc_ids=_decode_json_int_list(row["loaded_doc_ids_json"]),
+            from_cache=bool(row["from_cache"]),
+            step_count=int(row["step_count"]),
+            latency_ms=float(row["latency_ms"]),
+            total_tokens=int(row["total_tokens"]),
+        )
+        for row in rows
+    ]

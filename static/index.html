@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>FTS5 Agentic — Zero-Infra поиск по базе знаний</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <meta name="theme-color" content="#09090b" />
   <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/inter-cyrillic-wght-normal.woff2" crossorigin />
   <script src="/static/vendor/tailwindcss.js"></script>
   <script defer src="/static/app.js"></script>
@@ -96,6 +99,21 @@
               class="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full font-mono text-[10px] font-semibold flex items-center justify-center tabular-nums"
               style="background-color: var(--primary); color: var(--primary-foreground);"
               x-text="loadedDocIds.length"></span>
+      </button>
+
+      <!-- Admin Session Logs Shortcut (visible when admin unlocked) -->
+      <button type="button"
+              x-show="webUploadEnabled && adminUnlocked"
+              @click="openKbModal('logs')"
+              class="sh-btn sh-btn-outline h-9 w-9 sm:w-auto sm:px-2.5"
+              title="Логи сессий и запросы пользователей"
+              aria-label="Логи сессий">
+        <svg class="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+          <path d="M3 3v5h5"/>
+          <path d="M12 7v5l3 2"/>
+        </svg>
+        <span class="hidden lg:inline">Логи</span>
       </button>
 
       <!-- Access Code -->
@@ -246,6 +264,23 @@
           <span x-show="adminAuthRequired && adminUnlocked"
                 class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
                 title="Сессия администратора активна"></span>
+        </button>
+
+        <button type="button"
+                x-show="webUploadEnabled && adminUnlocked"
+                @click="openKbModal('logs')"
+                class="sh-btn sh-btn-outline h-8 w-full justify-between px-2.5">
+          <span class="inline-flex items-center gap-2">
+            <svg class="w-3.5 h-3.5 shrink-0 sh-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M12 7v5l3 2"/>
+            </svg>
+            <span>Логи сессий</span>
+          </span>
+          <span x-show="adminSessionsTotalTurns > 0"
+                class="font-mono text-[10px] sh-text-muted tabular-nums"
+                x-text="adminSessionsTotalTurns"></span>
         </button>
 
         <div class="flex items-center justify-between gap-2 px-1 text-[11px] sh-text-muted">
@@ -1010,7 +1045,7 @@
   <!-- Native Knowledge Base & SKILL.md Manager Dialog (Admin Protected) -->
   <dialog id="kbModal"
           class="sh-dialog"
-          :class="kbTab === 'records' ? 'sh-dialog-wide' : ''"
+          :class="(kbTab === 'records' || kbTab === 'logs') ? 'sh-dialog-wide' : ''"
           @click="if ($event.target === $el) $el.close()">
     <div class="flex flex-col max-h-[90dvh]">
       <!-- Modal Header -->
@@ -1186,6 +1221,12 @@
                       class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
                       :style="kbTab === 'skill' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
                 Скилл (SKILL.md)
+              </button>
+              <button type="button"
+                      @click="kbTab = 'logs'; loadAdminSessions(true)"
+                      class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      :style="kbTab === 'logs' ? 'background-color: var(--background); color: var(--foreground); box-shadow: var(--shadow-xs);' : 'color: var(--muted-foreground);'">
+                Логи сессий
               </button>
             </div>
           </div>
@@ -1602,6 +1643,203 @@
                         class="sh-btn sh-btn-primary h-9 px-4">
                   <span x-text="skillSaving ? 'Сохранение...' : 'Сохранить SKILL.md'"></span>
                 </button>
+              </div>
+            </div>
+
+            <!-- TAB 4: Admin Session & Query Logs -->
+            <div x-show="kbTab === 'logs'" class="space-y-3.5">
+              <!-- Filters + Aggregate Stats -->
+              <div class="flex flex-wrap items-center gap-2">
+                <input type="text"
+                       x-model="adminLogsQuery"
+                       @input="searchAdminSessionsDebounced()"
+                       placeholder="Поиск по запросу, ответу, thread или user..."
+                       class="flex-1 min-w-[180px] h-9 px-3 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)]" />
+                <select x-model="adminLogsProfile"
+                        @change="loadAdminSessions(true)"
+                        class="h-9 max-w-[160px] px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                  <option value="">Все профили</option>
+                  <template x-for="p in adminLogsProfiles" :key="p">
+                    <option :value="p" x-text="p"></option>
+                  </template>
+                </select>
+                <select x-model="adminLogsChannel"
+                        @change="loadAdminSessions(true)"
+                        class="h-9 px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                  <option value="">Все каналы</option>
+                  <option value="web">Web UI</option>
+                  <option value="telegram">Telegram</option>
+                </select>
+                <select x-model="adminLogsStatus"
+                        @change="loadAdminSessions(true)"
+                        class="h-9 px-2.5 rounded-lg text-xs sh-muted focus:outline-none focus:ring-1 focus:ring-[var(--ring)] cursor-pointer">
+                  <option value="">Все статусы</option>
+                  <option value="ANSWER">ANSWER</option>
+                  <option value="NOT_FOUND">NOT_FOUND</option>
+                </select>
+                <button type="button"
+                        @click="loadAdminSessions(false)"
+                        :disabled="adminLogsLoading"
+                        class="sh-btn sh-btn-outline h-9 px-3 shrink-0">
+                  Обновить
+                </button>
+              </div>
+
+              <!-- Counters Bar -->
+              <div class="flex flex-wrap items-center gap-2 text-[11px] sh-text-muted">
+                <span class="px-2 py-0.5 rounded-md sh-muted font-mono tabular-nums"
+                      x-text="`Сессий: ${adminSessionsTotal}`"></span>
+                <span class="px-2 py-0.5 rounded-md sh-muted font-mono tabular-nums"
+                      x-text="`Всего запросов: ${adminSessionsTotalTurns}`"></span>
+                <span class="px-2 py-0.5 rounded-md sh-muted font-mono tabular-nums"
+                      :style="adminSessionsNotFoundTurns > 0 ? 'color: var(--status-warning);' : ''"
+                      x-text="`NOT_FOUND: ${adminSessionsNotFoundTurns}`"></span>
+              </div>
+
+              <p x-show="adminLogsError"
+                 class="text-xs p-2.5 rounded-lg border"
+                 style="background-color: var(--status-error-bg); border-color: var(--status-error-border); color: var(--status-error);"
+                 x-text="adminLogsError"></p>
+
+              <!-- Master-Detail Logs Workspace -->
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <!-- Sessions List -->
+                <div class="lg:col-span-5 space-y-2"
+                     :class="adminSessionDetailOpen ? 'hidden lg:block' : 'block'">
+                  <div class="flex items-center justify-between text-[11px] sh-text-muted px-0.5">
+                    <span x-text="adminLogsLoading ? 'Загрузка...' : `Показано: ${adminSessions.length} из ${adminSessionsTotal}`"></span>
+                    <div x-show="adminSessionsTotal > adminLogsLimit" class="flex items-center gap-1 font-mono">
+                      <button type="button"
+                              @click="adminLogsOffset = Math.max(0, adminLogsOffset - adminLogsLimit); loadAdminSessions(false)"
+                              :disabled="adminLogsOffset === 0 || adminLogsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">←</button>
+                      <span class="tabular-nums"
+                            x-text="`${adminLogsOffset + 1}–${Math.min(adminLogsOffset + adminLogsLimit, adminSessionsTotal)}`"></span>
+                      <button type="button"
+                              @click="adminLogsOffset = adminLogsOffset + adminLogsLimit; loadAdminSessions(false)"
+                              :disabled="adminLogsOffset + adminLogsLimit >= adminSessionsTotal || adminLogsLoading"
+                              class="sh-btn sh-btn-outline h-6 px-2 text-[11px]">→</button>
+                    </div>
+                  </div>
+
+                  <template x-if="!adminLogsLoading && adminSessions.length === 0">
+                    <div class="p-4 rounded-xl border border-dashed sh-border text-xs sh-text-muted text-center">
+                      Логи сессий пока пусты. После первых запросов в Web UI или Telegram они появятся здесь.
+                    </div>
+                  </template>
+
+                  <div class="space-y-1.5 max-h-[52dvh] overflow-y-auto thin-scroll pr-0.5">
+                    <template x-for="sess in adminSessions" :key="sess.thread_id">
+                      <button type="button"
+                              @click="selectAdminSession(sess.thread_id, true)"
+                              class="w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1.5"
+                              :style="adminSelectedSession && adminSelectedSession.thread_id === sess.thread_id ? 'background-color: var(--accent); border-color: var(--border-strong);' : 'background-color: var(--muted); border-color: var(--border);'">
+                        <div class="flex items-center justify-between gap-2">
+                          <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-mono text-[10px] px-1.5 py-0.5 rounded border sh-border uppercase"
+                                  x-text="sess.channel"></span>
+                            <span class="font-mono text-[10px] sh-text-muted truncate"
+                                  x-text="sess.profile"></span>
+                          </div>
+                          <div class="flex items-center gap-1.5 shrink-0">
+                            <span x-show="sess.not_found_count > 0"
+                                  class="text-[10px] font-mono px-1.5 py-0.5 rounded"
+                                  style="background-color: var(--status-warning-bg); color: var(--status-warning);"
+                                  x-text="`NF:${sess.not_found_count}`"></span>
+                            <span class="font-mono text-[10px] sh-text-muted tabular-nums"
+                                  x-text="`${sess.turn_count} зап.`"></span>
+                          </div>
+                        </div>
+                        <div class="text-xs font-medium line-clamp-2" x-text="sess.first_query"></div>
+                        <div class="flex items-center justify-between gap-2 text-[10px] font-mono sh-text-muted">
+                          <span class="truncate" x-text="sess.client_id || sess.thread_id.slice(0, 12)"></span>
+                          <span class="shrink-0" x-text="formatIsoDateTime(sess.last_activity_at)"></span>
+                        </div>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+
+                <!-- Selected Session Turns Detail -->
+                <div class="lg:col-span-7 p-3.5 rounded-xl sh-card space-y-3"
+                     :class="adminSessionDetailOpen ? 'block' : 'hidden lg:block'">
+                  <template x-if="adminSessionDetailLoading">
+                    <p class="text-xs sh-text-muted">Загружаю историю сессии...</p>
+                  </template>
+
+                  <template x-if="!adminSessionDetailLoading && !adminSelectedSession">
+                    <div class="p-6 text-center text-xs sh-text-muted">
+                      Выберите сессию слева, чтобы увидеть все запросы пользователя, ответы и проверенные FTS5-запросы.
+                    </div>
+                  </template>
+
+                  <template x-if="!adminSessionDetailLoading && adminSelectedSession">
+                    <div class="space-y-3">
+                      <div class="flex items-center justify-between gap-2 flex-wrap pb-2 border-b sh-border">
+                        <div class="flex items-center gap-2 min-w-0">
+                          <button type="button"
+                                  @click="adminSessionDetailOpen = false"
+                                  class="lg:hidden sh-btn sh-btn-outline h-7 px-2 text-[11px]">
+                            ← Сессии
+                          </button>
+                          <span class="font-mono text-[11px] font-semibold truncate"
+                                x-text="adminSelectedSession.thread_id"></span>
+                        </div>
+                        <div class="flex items-center gap-1.5 text-[11px] font-mono sh-text-muted">
+                          <span class="px-1.5 py-0.5 rounded sh-muted" x-text="adminSelectedSession.channel"></span>
+                          <span class="px-1.5 py-0.5 rounded sh-muted" x-text="adminSelectedSession.profile"></span>
+                          <span x-show="adminSelectedSession.client_id"
+                                class="truncate max-w-[140px]"
+                                x-text="adminSelectedSession.client_id"></span>
+                        </div>
+                      </div>
+
+                      <div class="space-y-3 max-h-[50dvh] overflow-y-auto thin-scroll pr-1">
+                        <template x-for="turn in adminSelectedSession.turns" :key="turn.id">
+                          <div class="p-3 rounded-xl sh-muted space-y-2 border sh-border">
+                            <div class="flex items-center justify-between gap-2 flex-wrap text-[10px] font-mono sh-text-muted">
+                              <span x-text="formatIsoDateTime(turn.created_at)"></span>
+                              <div class="flex items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded font-semibold"
+                                      :style="turn.status === 'NOT_FOUND' ? 'background-color: var(--status-warning-bg); color: var(--status-warning);' : 'background-color: var(--status-success-bg); color: var(--status-success);'"
+                                      x-text="turn.status"></span>
+                                <span x-show="turn.from_cache" class="px-1.5 py-0.5 rounded sh-card">cache</span>
+                                <span class="tabular-nums" x-text="`${turn.step_count}/3 · ${Math.round(turn.latency_ms)}ms`"></span>
+                                <span x-show="turn.total_tokens > 0" class="tabular-nums" x-text="`${turn.total_tokens} tok`"></span>
+                              </div>
+                            </div>
+
+                            <div class="text-xs font-semibold leading-snug break-words" x-text="turn.user_message"></div>
+
+                            <div class="text-xs leading-relaxed sh-text-muted whitespace-pre-wrap break-words p-2.5 rounded-lg sh-card"
+                                 x-text="turn.answer"></div>
+
+                            <template x-if="turn.tried_queries && turn.tried_queries.length">
+                              <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                                <span class="sh-text-muted">Запросы:</span>
+                                <template x-for="(tq, tqi) in turn.tried_queries" :key="tqi">
+                                  <span class="px-1.5 py-0.5 rounded font-mono sh-card" x-text="tq"></span>
+                                </template>
+                              </div>
+                            </template>
+
+                            <template x-if="turn.citations && turn.citations.length">
+                              <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                                <span class="sh-text-muted">Источники:</span>
+                                <template x-for="cid in turn.citations" :key="cid">
+                                  <button type="button"
+                                          @click="openDocument(cid, turn.profile)"
+                                          class="sh-citation"
+                                          x-text="`#${cid}`"></button>
+                                </template>
+                              </div>
+                            </template>
+                          </div>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
               </div>
             </div>
 

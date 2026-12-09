@@ -5,7 +5,7 @@
 
 **Zero-Infra Agentic Knowledge Base** — умный многошаговый и диалоговый поиск по базе знаний в одном файле SQLite без внешней векторной БД, эмбеддингов и переиндексации.
 
-[Архитектура](docs/architecture.md) · [Методология Golden Eval](docs/evals.md) · [Правила разработки](AGENTS.md) · [Шаблон SKILL.md](skills/support-qa/SKILL.md)
+[Архитектура](docs/architecture.md) · [Правила разработки](AGENTS.md) · [Шаблон SKILL.md](skills/support-qa/SKILL.md)
 
 </div>
 
@@ -26,7 +26,7 @@
 
 > [!IMPORTANT]
 > **Статус проекта — MVP Ready (деплой и боевая эксплуатация).**
-> Реализованы и протестированы слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + **RRF** + мультикатегории), мультиисточниковый импортер (`.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl`), ускоренное ядро **LangGraph** (`SqliteSaver`, `loaded_docs`, fast-path верификация, `x-opencode-session`), **FastAPI** (REST + SSE + `/api/llm/status`), **Web UI** с историей диалогов, трассировкой поиска и защищённым менеджером БЗ + ИИ-генератором `SKILL.md`, тонкий **Telegram-бот** на `aiogram 3.x`, два доменных профиля (`support-qa`, `sadd-qa`) и Docker/Coolify-конфигурация. Остаётся собрать и прогнать расширенный **Golden Eval** (`evals/golden_dataset.json`, `evals/run.py`).
+> Реализованы и протестированы слой хранения/поиска **SQLite FTS5** (`pymorphy3` + `trigram` + **RRF** + мультикатегории), мультиисточниковый импортер (`.xlsx/.xlsm`, `.csv`, `.pdf`, `.docx`, `.md/.txt`, `.jsonl`), ускоренное ядро **LangGraph** (`SqliteSaver`, `loaded_docs`, fast-path верификация, `x-opencode-session`), **FastAPI** (REST + SSE + `/api/llm/status`), **Web UI** с историей диалогов, трассировкой поиска, защищённым менеджером БЗ + ИИ-генератором `SKILL.md` и просмотром логов сессий, тонкий **Telegram-бот** на `aiogram 3.x`, два доменных профиля (`support-qa`, `sadd-qa`) и Docker/Coolify-конфигурация.
 
 <details>
   <summary>Содержание</summary>
@@ -37,7 +37,6 @@
     <li><a href="#технологический-стек">Технологический стек</a></li>
     <li><a href="#структура-репозитория">Структура репозитория</a></li>
     <li><a href="#быстрый-старт">Быстрый старт</a></li>
-    <li><a href="#golden-eval">Golden Eval</a></li>
     <li><a href="#дорожная-карта-mvp">Дорожная карта MVP</a></li>
     <li><a href="#лицензия">Лицензия</a></li>
   </ol>
@@ -71,7 +70,7 @@
 - **Multi-turn LangGraph (`SqliteSaver`):** история диалога и кэш уже открытых документов (`loaded_docs`) сохраняются по `thread_id` (при этом `tried_queries` сбрасывается на каждый новый вопрос). Мягкий поиск по категории с глобальным фолбэком гарантирует, что релевантные документы из соседних рубрик не теряются.
 - **Жёсткий бюджет и ускоренный fast-path:** максимум `3` поисковых шага на сообщение, приоритетный показ свежих кандидатов, объединённый шаг верификации и формирования ответа (`read_and_verify`), а также проброс `x-opencode-session` по `thread_id` для шлюза OpenCode Go.
 - **Проверка условий и честный отказ (`Abstention`):** агент читает `1–3` полных документа, сверяет числовые пороги/отрицания/конфликты, а при отсутствии данных возвращает `NOT_FOUND` со списком `tried_queries`.
-- **Два тонких клиента поверх одного FastAPI:** статический **Web UI** (история диалогов в `localStorage`, инспектор **Search Trace**, инспектор документов `[#id]`, живой индикатор статуса и латентности LLM `/api/llm/status`, вкладка **«Eval-табло»**) и приватный **Telegram-бот** на `aiogram 3.x` с `allowlist`.
+- **Два тонких клиента поверх одного FastAPI:** статический **Web UI** (история диалогов в `localStorage`, инспектор **Search Trace**, инспектор документов `[#id]`, живой индикатор статуса и латентности LLM `/api/llm/status`) и приватный **Telegram-бот** на `aiogram 3.x` с `allowlist`.
 
 ---
 
@@ -132,7 +131,6 @@ fts5-agentic-search/
   LICENSE                       # Лицензия MIT
   docs/
     architecture.md             # SQL DDL, инструменты, LangGraph, API-контракты
-    evals.md                    # Методология Golden Eval и критерий sqlite-vec
   skills/
     support-qa/SKILL.md         # Доменный профиль 1: служба поддержки
     sadd-qa/SKILL.md            # Доменный профиль 2: скрипты САДД / ДЕЛО-Web
@@ -151,7 +149,6 @@ fts5-agentic-search/
     seed_support_db.py          # CLI-импорт всех поддерживаемых форматов / демо-генератор 500 док.
     baseline_fts5.py            # Baseline-замер Raw FTS5 (Recall@3, p50/p95)
   tests/                        # Модульные тесты pytest (БД, RRF, импортёр, граф, API и бот)
-  evals/                        # Golden Dataset и раннер оценки Baseline vs Agentic (в работе)
   mkdocs.yml                    # Портал документации (/docs/) на MkDocs Material (zero CDN)
   static/
     index.html                  # Web UI (история, чат, Search Trace, Инспектор, Управление БЗ, ссылка на GitHub)
@@ -213,7 +210,7 @@ docker compose up --build -d
 docker compose --profile bot up --build -d
 ```
 
-После старта Web UI и вкладка **«Eval-табло»** будут доступны на `http://localhost:8000`.
+После старта Web UI будет доступен на `http://localhost:8000`, а портал документации — на `http://localhost:8000/docs/`.
 
 ### 3. Локальный запуск для разработки, проверки и тестов
 
@@ -242,30 +239,16 @@ uv run python scripts/seed_support_db.py --input path/to/scripts.xlsx --profile 
 
 ---
 
-## Golden Eval
-
-Для объективного доказательства эффективности собирается тестовый набор `evals/golden_dataset.json` (**30–50 сложных запросов** с эталонными `doc_id`), включающий:
-- синонимы и разговорный сленг;
-- опечатки;
-- сложные условия, сроки и отрицания (*«больше 14 дней»*, *«без чека»*, *«для юрлиц»*);
-- уточняющие follow-up реплики в рамках одного диалога;
-- вопросы строго вне базы знаний (проверка честного отказа `NOT_FOUND`).
-
-Ключевые метрики сравнения **Голый FTS5** vs **Agentic Search** (и референс на классический Vector RAG + reranker из [Assist Craft Q&A](https://github.com/laser54/assist-craft-qna)): `Recall@3`, точность честных отказов (`Abstention Accuracy`), латентность `p50 / p95` и средняя стоимость 1 запроса. Сводка автоматически отображается во вкладке **«Eval-табло»** в Web UI. Если замеры покажут просадку на перефразированиях, в тот же файл SQLite добавляется локальное векторное расширение `sqlite-vec`. Подробнее — в [docs/evals.md](docs/evals.md).
-
----
-
 ## Дорожная карта MVP
 
-- [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)), спецификация оценки ([docs/evals.md](docs/evals.md)) и шаблоны доменных скиллов.
+- [x] **Этап 0. Архитектура и документация:** зафиксированы схема данных, граф LangGraph, контракты API/SSE, правила разработки ([AGENTS.md](AGENTS.md)) и шаблоны доменных скиллов.
 - [x] **Дни 1–3 — SQLite FTS5:** схема БД, триггеры синхронизации, `pymorphy3` + `trigram`, санитизация `MATCH`, 3 инструмента (`search_fts5`, `list_catalog`, `get_documents`), RRF-ранжирование и мультикатегории (`document_categories`), baseline-замер (`80.0%` Recall@3, `p50 = 4.97 ms`).
 - [x] **Дни 4–6 — LangGraph Multi-turn + Skill:** `StateGraph` с `SqliteSaver`, кэш `loaded_docs`, `Route & Rewrite`, мягкий поиск по категориям, цикл до 3 шагов, ускоренный fast-path `read_and_verify` и честный отказ `NOT_FOUND`.
-- [x] **Дни 7–10 — FastAPI + Web UI + Telegram + Загрузка БЗ:** REST/SSE API (`app/api.py`), статический Web UI (история диалогов, живой Search Trace, инспектор документов, индикатор статуса LLM, защищённый менеджер БЗ для `.xlsx/.csv/.pdf/.docx/.md/.jsonl` + ИИ-генератор `SKILL.md`) и `aiogram`-бот (`app/bot.py`).
+- [x] **Дни 7–10 — FastAPI + Web UI + Telegram + Загрузка БЗ:** REST/SSE API (`app/api.py`), статический Web UI (история диалогов, живой Search Trace, инспектор документов, индикатор статуса LLM, защищённый менеджер БЗ для `.xlsx/.csv/.pdf/.docx/.md/.jsonl` + ИИ-генератор `SKILL.md` + просмотр логов сессий) и `aiogram`-бот (`app/bot.py`).
 - [x] **Деплой и 2-й домен:** профиль `sadd-qa`, `Dockerfile`, `compose.yml`, `scripts/docker_entrypoint.py`, деплой в Coolify с автодеплоем по `push` в `main` и секретами из `bws`.
-- [ ] **Golden Eval:** сборка 30–50 eval-кейсов (`evals/golden_dataset.json`) и автоматический сравнительный раннер `evals/run.py` (Baseline vs Agentic Search).
 
 **Перспективы post-MVP:**
-- Гибридный поиск `FTS5 + sqlite-vec` в том же SQLite-файле (при подтверждённой необходимости по результатам Golden Eval).
+- Гибридный поиск `FTS5 + sqlite-vec` в том же SQLite-файле (при подтверждённой необходимости на реальных запросах).
 - Уточнение неоднозначных запросов (`Disambiguation`) через `interrupt()` в LangGraph, когда поиск находит 2–3 разные ветки правил.
 
 ---

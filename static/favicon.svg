@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="fts5-grad" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#09090b" stroke="#27272a" stroke-width="2" />
+  <circle cx="28" cy="28" r="13.5" stroke="url(#fts5-grad)" stroke-width="4.5" />
+  <path d="M38.2 38.2L49 49" stroke="url(#fts5-grad)" stroke-width="5" stroke-linecap="round" />
+  <path d="M28 21.5V34.5M21.5 28H34.5" stroke="#fafafa" stroke-width="3.2" stroke-linecap="round" />
+</svg>
